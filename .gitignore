@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/
+# 本地生成的缓存/产物/凭据，不提交
+.ebbt_cache/
+*.npz
+*.whl

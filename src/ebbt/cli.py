@@ -1,0 +1,198 @@
+# -*- coding: utf-8 -*-
+"""ebbt 命令行：run / validate / compare / strategies / build-native。"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+from ebbt import credentials as cred_mod
+from ebbt.providers.composite import CompositeProvider
+from ebbt.providers.local_json import LocalJSONProvider
+from ebbt.providers.private import LocalPrivateProvider
+from ebbt.providers.remote import RemoteCommonProvider, RemoteError
+from ebbt.report import compare_runs, comparison_markdown
+from ebbt.runner import RunConfig, run_backtest
+from ebbt.strategies import get_strategy, list_strategies
+from ebbt.version import __version__
+
+
+def _coerce(text: str) -> Any:
+    s = text.strip()
+    low = s.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    if re.fullmatch(r"-?\d+\.\d+", s):
+        return float(s)
+    return text
+
+
+def parse_kv_params(items: list[str] | None) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for raw in items or []:
+        if "=" not in raw:
+            raise SystemExit(f"--param 需为 KEY=VALUE：{raw!r}")
+        k, v = raw.split("=", 1)
+        k = k.strip()
+        if not k:
+            raise SystemExit(f"--param KEY 不能为空：{raw!r}")
+        out[k] = _coerce(v)
+    return out
+
+
+def _add_filter_args(ap: argparse.ArgumentParser, *, required_data_dir: bool = False) -> None:
+    ap.add_argument("--data-dir", required=required_data_dir, default="",
+                    help="本地完整场次 JSON 目录（离线模式；含 sessions/*.json）")
+    ap.add_argument("--private-data", default="",
+                    help="远端公共数据模式：本地私有数据目录（base24/load24/actual_load24 JSON）")
+    ap.add_argument("--server", default="", help="远端服务器 URL（默认读取 ebbt login 凭据）")
+    ap.add_argument("--token", default="", help="API Token（默认读取 ebbt login 凭据/环境变量 EBT_TOKEN）")
+    ap.add_argument("--ca-bundle", default="", help="HTTPS 自签 CA 证书路径（可选）")
+    ap.add_argument("--start-target", default="", help="标的日起 YYYY-MM-DD")
+    ap.add_argument("--end-target", default="", help="标的日止 YYYY-MM-DD")
+    ap.add_argument("--start-org", default="", help="组织日起 YYYY-MM-DD")
+    ap.add_argument("--end-org", default="", help="组织日止 YYYY-MM-DD")
+
+
+def _build_provider(args: argparse.Namespace, *, need_private: bool = False):
+    remote_mode = bool(args.private_data or args.server or args.token or
+                       (not args.data_dir and cred_mod.load_credentials().get("token")))
+    if remote_mode:
+        creds = cred_mod.load_credentials()
+        server = (args.server or creds.get("server_url") or "").strip()
+        token = (args.token or creds.get("token") or "").strip()
+        ca = (args.ca_bundle if args.ca_bundle else creds.get("ca_bundle") or "").strip()
+        if not server or not token:
+            raise SystemExit("远端模式需要先登录：ebbt login --server <URL> --token <API_TOKEN>，"
+                             "或传 --server/--token")
+        common = RemoteCommonProvider(server, token, ca_bundle=ca)
+        if not args.private_data:
+            if need_private:
+                raise SystemExit("远端模式需要 --private-data 指定本公司私有数据目录（base24/load24）")
+            return common
+        return CompositeProvider(common, LocalPrivateProvider(args.private_data))
+    if not args.data_dir:
+        raise SystemExit("需要 --data-dir（本地完整场次）或 --private-data（远端公共+本地私有）")
+    return LocalJSONProvider(args.data_dir)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="ebbt", description=f"ebbt {__version__} 能量块事件回测库")
+    ap.add_argument("--version", action="version", version=__version__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    ap_run = sub.add_parser("run", help="运行回测")
+    _add_filter_args(ap_run)
+    ap_run.add_argument("--strategy", default="v1")
+    ap_run.add_argument("--out-dir", default="")
+    ap_run.add_argument("--param", action="append", default=[], help="策略参数 KEY=VALUE")
+    ap_run.add_argument("--quiet", action="store_true")
+
+    ap_val = sub.add_parser("validate", help="仅校验数据集就绪度/前视")
+    _add_filter_args(ap_val)
+
+    ap_cmp = sub.add_parser("compare", help="对比两个回测产物目录")
+    ap_cmp.add_argument("--a", required=True)
+    ap_cmp.add_argument("--b", required=True)
+    ap_cmp.add_argument("--out", default="")
+    ap_cmp.add_argument("--json", action="store_true")
+
+    ap_login = sub.add_parser("login", help="保存服务器地址与 API Token（只读公共数据）")
+    ap_login.add_argument("--server", required=True, help="如 https://1.15.103.145/console")
+    ap_login.add_argument("--token", required=True, help="服务器发放的只读 API Token")
+    ap_login.add_argument("--ca-bundle", default="", help="HTTPS 自签 CA 证书路径（可选）")
+    sub.add_parser("logout", help="清除本地保存的登录凭据")
+    sub.add_parser("whoami", help="查看当前登录公司/Token 信息")
+    sub.add_parser("strategies", help="列出已注册策略")
+    ap_nat = sub.add_parser("build-native", help="编译 C++ 原生内核（可选）")
+    ap_nat.add_argument("--force", action="store_true")
+
+    args = ap.parse_args(argv)
+    if args.cmd == "login":
+        try:
+            provider = RemoteCommonProvider(args.server, args.token, ca_bundle=args.ca_bundle)
+            me = provider.me()
+        except Exception as exc:  # noqa: BLE001
+            print(f"登录失败：{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        path = cred_mod.save_credentials(args.server, args.token, args.ca_bundle)
+        print(f"✓ 登录成功：company={me.get('company')} scopes={me.get('scopes')}")
+        print(f"  凭据已保存：{path}")
+        return 0
+    if args.cmd == "logout":
+        removed = cred_mod.clear_credentials()
+        print("✓ 已清除本地凭据" if removed else "当前没有已保存凭据")
+        return 0
+    if args.cmd == "whoami":
+        try:
+            provider = RemoteCommonProvider()
+            me = provider.me()
+            print(json.dumps(me, ensure_ascii=False, indent=2))
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            print(f"未登录或校验失败：{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+    if args.cmd == "strategies":
+        for sid in list_strategies():
+            ad = get_strategy(sid)
+            print(f"{sid}: {ad.display_name} @ {ad.version} (params={sorted(ad.allowed_params)})")
+        return 0
+    if args.cmd == "build-native":
+        from ebbt import native
+        ok, msg = native.build_native(force=args.force)
+        print(("OK " if ok else "FAIL ") + msg)
+        return 0 if ok else 1
+    if args.cmd == "validate":
+        provider = _build_provider(args, need_private=False)
+        keys = provider.list_sessions(args.start_target or None, args.end_target or None,
+                                      args.start_org or None, args.end_org or None)
+        vals = [provider.validate_session(k) for k in keys]
+        out = {
+            "data_dir": str(getattr(provider, "root", "") or "remote"), "universe_total": len(keys),
+            "usable": sum(1 for v in vals if v.status == "usable"),
+            "skipped": sum(1 for v in vals if v.status != "usable"),
+            "skip_reason_counts": {},
+            "lookahead_violations": [
+                {"org_date": v.key.org_date, "target_date": v.key.target_date,
+                 "violations": [v.extra.get("lookahead", "")]}
+                for v in vals if v.skip_reason.startswith("信号存在前视")
+            ],
+        }
+        from collections import Counter
+        out["skip_reason_counts"] = dict(Counter(v.skip_reason for v in vals if v.status != "usable"))
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "compare":
+        comp = compare_runs(args.a, args.b, args.out or None)
+        print(json.dumps(comp, ensure_ascii=False, indent=2) if args.json else comparison_markdown(comp))
+        return 0
+    if args.cmd == "run":
+        try:
+            provider = _build_provider(args, need_private=True if (args.private_data or args.token or args.server) else False)
+            summary = run_backtest(RunConfig(
+                data_dir=args.data_dir, strategy=args.strategy,
+                start_target=args.start_target or None, end_target=args.end_target or None,
+                start_org=args.start_org or None, end_org=args.end_org or None,
+                out_dir=args.out_dir or None, params=parse_kv_params(args.param),
+                provider=provider,
+            ), verbose=not args.quiet)
+        except Exception as exc:  # noqa: BLE001
+            print(f"回测失败：{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        pub = {k: v for k, v in summary.items()
+               if k not in ("rule_summary", "monthly", "rules_monthly", "directions_monthly",
+                            "overall", "validation")}
+        print(json.dumps(pub, ensure_ascii=False, indent=2))
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
