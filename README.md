@@ -5,7 +5,7 @@
 可选的 **C++17 原生内核**加速（无编译器时自动退回纯 Python 实现）。
 
 > 许可证：**PolyForm Noncommercial License 1.0.0**（非商业使用；商业用途需另行取得授权，见 `LICENSE`）。
-> 仓库结构：`src/ebbt`（库源码） / `tests`（pytest） / `examples`（合成数据与自定义策略示例）。
+> 仓库结构：`src/ebbt`（库源码） / `tests`（pytest） / `examples`（合成数据与自定义策略示例） / `.github/workflows/ci.yml`（pytest + C++ 编译 + wheel 构建）。
 
 ## 特性
 
