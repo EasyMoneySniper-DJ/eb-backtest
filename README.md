@@ -1,44 +1,194 @@
-# ebbt — 轻量事件驱动能量块回测库
+# ⚡ ebbt — Event-Driven Energy-Block Backtesting
 
-`ebbt` 是一个面向售电公司/电力交易团队的轻量回测库：参考 Backtrader 的
-**DataFeed → Strategy → Broker → Analyzer** 思路，但不引入其完整框架；底层行情回放与内置参考策略提供
-可选的 **C++17 原生内核**加速（无编译器时自动退回纯 Python 实现）。
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-> 许可证：**PolyForm Noncommercial License 1.0.0**（非商业使用；商业用途需另行取得授权，见 `LICENSE`）。
-> 仓库结构：`src/ebbt`（库源码） / `tests`（pytest） / `examples`（合成数据与自定义策略示例） / `.github/workflows/ci.yml`（pytest + C++ 编译 + wheel 构建）。
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-d97706.svg)](https://polyformproject.org/licenses/noncommercial/1.0.0)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab.svg?logo=python&logoColor=white)](https://www.python.org/)
+[![CI](https://github.com/EasyMoneySniper-DJ/eb-backtest/actions/workflows/ci.yml/badge.svg)](https://github.com/EasyMoneySniper-DJ/eb-backtest/actions/workflows/ci.yml)
 
-## 特性
+> **Non-commercial use only.** This project is released under the **PolyForm
+> Noncommercial License 1.0.0**. Commercial use requires a separate license. See
+> [License & usage notice](#-license--usage-notice).
 
-- **事件驱动**：24 时点 5s tick 按 `ts` 全局排序回放，统一 snapshot；避免旧式“按时点顺序回放”的时间倒退问题；
-- **通用数据接口**：`DataProvider` 协议 + 自带 `LocalJSONProvider`（场次 JSON 目录，任何公司只需按 schema 导入自己的数据）；
-- **策略可插拔**：
-  - 会话级 `StrategyAdapter`（一次拿整场，适合向量化/快速模拟）；
-  - 逐 tick 的 `EventStrategy`（`on_tick` 返回 `OrderRequest`，Backtrader 风格，适合自定义策略）；
-  - 内置参考策略 `v1`（能量块 R1–R8 规则，参数可调）；
-- **模拟经纪商**：按当前卖1/买1即时成交，默认受盘口量/额度约束（`depth_cap` 可关闭），0.1 MWh 取整；
-- **标准化产物**：`summary.json` / `run_manifest.json`（配置、参数、校验、产物 sha256、复现命令）/
-  `report.md` / CSV 明细；
-- **数据校验**：缺字段/空 tick/前视（`as_of > 组织日`）自动剔除并记录原因；
-- **性能**：内置 `v1` 支持 C++ 原生内核（约 10× 于纯 Python 参考实现核心循环），首次使用自动编译；
-- **对比**：`ebbt compare --a runA --b runB` 输出总体/分规则/分月差异。
+A lightweight, reproducible **event-driven backtesting framework for 24-slot
+energy-block trading**, inspired by Backtrader's
+**DataFeed → Strategy → Broker → Analyzer** architecture without adopting the
+full framework. It replays 5-second order-book ticks in strict timestamp order,
+supports pluggable data providers and strategies, and includes an optional
+**C++17 native kernel** for the built-in V1 reference strategy—with automatic
+fallback to pure Python when a compiler is unavailable.
 
-## 安装
+This public repository ships only synthetic demo data and generic examples. It
+does **not** include real market data, customer data, credentials, production
+API tokens, or pretrained model weights.
+
+## ✨ Highlights
+
+- **Event-driven replay** — 24 slots of 5-second ticks are sorted globally by
+  `ts` and replayed as a unified snapshot stream, avoiding time-travel artifacts
+  from per-slot replay.
+- **Pluggable data layer** — `DataProvider` protocol plus built-in
+  `LocalJSONProvider`, `LocalPrivateProvider`, `RemoteCommonProvider`, and
+  `CompositeProvider`.
+- **Pluggable strategies** — session-level `StrategyAdapter` for fast/vectorized
+  simulation, tick-level `EventStrategy` for custom rules, and the built-in
+  `v1` reference strategy (R1–R8, parameters exposed).
+- **Realistic `SimBroker`** — fills at current `ask1` / `bid1`, optional
+  order-book depth and buy/sell-limit caps, 0.1 MWh quantity floor, open cooldown
+  and minimum order-gap controls.
+- **Leakage discipline** — sessions with signal `as_of` later than `org_date`
+  are rejected/skipped fail-closed during validation.
+- **Reproducible artifacts** — `summary.json`, `run_manifest.json` (requested and
+  effective params, validation, artifact SHA-256, replay command), `report.md`,
+  and CSV details.
+- **A/B comparison** — `ebbt compare --a runA --b runB` reports overall, per-rule,
+  and per-month deltas.
+- **Optional C++17 native kernel** — accelerates the built-in V1 event loop;
+  builds automatically on first use, or via `ebbt build-native`.
+- **Optional remote common-data mode** — read-only API token access to shared
+  calendar/tick/forecast data, while each company keeps its private
+  load/base/actual-load data local.
+
+> **Who is this for?** Researchers and engineers who want a clean, inspectable
+> event-driven backtester for hourly energy-block strategies.
+>
+> **What it is not?** A production trading system, a live-order gateway, or a
+> promise of real-market profitability.
+
+## 🖼️ Architecture at a glance
+
+```mermaid
+flowchart LR
+    J["Session JSON<br/>org/target dates + load24/base24/prior24<br/>da_pred24/advice24 + 5s ticks"] --> P["DataProvider<br/>LocalJSON / LocalPrivate / RemoteCommon / Composite"]
+    P --> V["Validation<br/>schema · empty ticks · as_of lookahead fail-closed"]
+    V --> F["DataFeed<br/>24-slot ticks sorted by ts"]
+    F --> ROUTE{"Strategy"}
+    ROUTE -->|built-in| V1["V1 reference strategy<br/>R1–R8 · C++17 native or Python fallback"]
+    ROUTE -->|custom| EV["EventStrategy.on_tick<br/>or StrategyAdapter.run_session"]
+    V1 --> B["SimBroker<br/>ask1/bid1 · depth & limit caps<br/>0.1 MWh floor · cooldown/gap"]
+    EV --> B
+    B --> M["Metrics / Analyzer<br/>Edge vs da_pred · Edge vs actual DA<br/>win rate · monthly / rule breakdown"]
+    M --> O["Artifacts<br/>summary.json · run_manifest.json<br/>report.md · CSV details"]
+```
+
+**Session data → validation → global tick stream → strategy → simulation
+broker → metrics → reproducible artifacts.**
+
+## 🚀 Quick start
+
+> Requirements: Python 3.10+; C++17 compiler is optional for native acceleration.
 
 ```bash
-# 在独立仓库中
-pip install .
+git clone https://github.com/EasyMoneySniper-DJ/eb-backtest.git
+cd eb-backtest
 
-# 开发模式
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
+
+# Generate synthetic session data (no real business data)
+python examples/make_synthetic_dataset.py demo_data
+
+# Validate data readiness / lookahead
+ebbt validate --data-dir demo_data
+
+# Run the built-in V1 reference strategy
+ebbt run --data-dir demo_data --strategy v1 --out-dir runs/v1_default
+
+# Run an experiment with an overridden parameter and compare A/B
+ebbt run --data-dir demo_data --strategy v1 \
+  --param r5_threshold=10 --out-dir runs/v1_r5_10
+ebbt compare --a runs/v1_default --b runs/v1_r5_10
+
+# Run tests
 pytest
 ```
 
-依赖：Python >= 3.10、`numpy`。C++ 加速可选：需要 `clang++` / `g++`（不强制，缺失自动退回 Python）。
+Minimal Python API:
 
-## 数据格式（LocalJSONProvider）
+```python
+from ebbt import RunConfig, run_backtest
 
-默认扫描 `<data-dir>/sessions/*.json`（没有 `sessions/` 子目录时扫描 `<data-dir>/*.json`）。
-每个 JSON 描述一个“组织日 → 标的日”场次：
+summary = run_backtest(RunConfig(
+    data_dir="demo_data",
+    strategy="v1",
+    start_target="2026-12-24",
+    end_target="2026-12-25",
+    out_dir="runs/v1_default",
+    params={"r5_threshold": 10, "r7_bid_discount": 5},
+))
+
+print(summary["total_orders"], summary["total_turnover_mwh"])
+print(summary["total_edge_vs_da"], summary["edge_per_mwh"])
+print(summary["total_edge_vs_actual_da"], summary["edge_vs_actual_per_mwh"])
+```
+
+## 🧩 Custom tick-level strategy (`EventStrategy`)
+
+```python
+from ebbt import OrderRequest, RunConfig, run_backtest
+from ebbt.strategies import EventStrategy, register_event_strategy
+
+
+class DipBuy(EventStrategy):
+    id = "dip_buy"
+    display_name = "Demo: buy when ask1 <= da_pred - dip"
+    version = "0.1"
+    default_params = {"dip": 3.0, "order_amount": 1.0, "depth_cap": True}
+    allowed_params = {
+        "dip", "order_amount", "depth_cap",
+        "open_cooldown_sec", "min_order_gap_sec",
+    }
+
+    def reset(self):
+        self._done = set()
+        self._da = []
+
+    def on_session_start(self, bundle, portfolio, params):
+        self._done = set()
+        self._da = list(bundle.da_pred24)
+
+    def on_tick(self, event, snapshot, portfolio, params):
+        slot = int(event["slot"])
+        da = self._da[slot] if slot < len(self._da) else None
+        if slot in self._done or da is None:
+            return None
+        ask = float(event["ask1"])
+        if ask > 0 and ask <= float(da) - float(params["dip"]):
+            self._done.add(slot)
+            return OrderRequest(
+                slot=slot, action="buy",
+                amount=float(params["order_amount"]),
+                rule="DIP", reason="ask below forecast",
+            )
+        return None
+
+
+register_event_strategy(DipBuy())
+run_backtest(RunConfig(data_dir="demo_data", strategy="dip_buy"))
+```
+
+A complete runnable example is provided in
+[`examples/custom_strategy.py`](examples/custom_strategy.py):
+
+```bash
+python examples/custom_strategy.py demo_data
+```
+
+Event-loop notes:
+- Each tick updates only its own `MarketSnapshot` slot; unseen slots stay hidden
+  until their first tick arrives (no lookahead).
+- `on_tick` may return `None`, one `OrderRequest`, or a list of requests.
+- `depth_cap=True` (default) limits each order to available `ask1_vol`/`bid1_vol`
+  and `buy_limit`/`sell_limit`.
+- Optional `open_cooldown_sec` and `min_order_gap_sec` enforce timing discipline.
+- Callbacks: `on_session_start` / `on_tick` / `on_fill` / `on_session_end`.
+
+## 📥 Data format (`LocalJSONProvider`)
+
+By default, `LocalJSONProvider` scans `<data-dir>/sessions/*.json` (or
+`<data-dir>/*.json` when there is no `sessions/` subdirectory). Each JSON file
+describes one “organization day → target day” session:
 
 ```json
 {
@@ -46,14 +196,14 @@ pytest
   "target_date": "2026-12-24",
   "session_start": "14:00",
   "session_end": "16:00",
-  "load24": [12.1, "24 个数字（MWh/小时）"],
-  "base24": [6.0, "24 个数字（中长期底仓 MWh/小时）"],
-  "prior24": [0.0, "可选：前场能量块净持仓 24 点，默认 0"],
+  "load24": [12.1, "24 numbers: forecast load MWh/hour"],
+  "base24": [6.0, "24 numbers: medium/long-term base position"],
+  "prior24": [0.0, "optional: prior-session net energy-block position"],
   "prior_role_vol": {"1": 0.0, "2": 0.0},
-  "da_pred24": [401.2, "24 个数字/ null（日前预测价，用于 Edge 评估）"],
-  "actual_da24": [399.5, "可选：24 个数字/ null（实际日前价）"],
+  "da_pred24": [401.2, "24 numbers or null: day-ahead forecast price"],
+  "actual_da24": [399.5, "optional: actual day-ahead price"],
   "advice24": ["buy", "", "sell", "..."],
-  "signals24": ["低风贴水", "..."],
+  "signals24": ["low-wind discount", "..."],
   "hints24": ["...", "..."],
   "ticks": [
     {
@@ -69,257 +219,225 @@ pytest
 }
 ```
 
-字段说明：
-
-| 字段 | 必填 | 说明 |
+| Field | Required | Description |
 |---|---|---|
-| `org_date` / `target_date` | 是 | 组织日/标的日 `YYYY-MM-DD`；stub 文件名也可包含 `org__target` |
-| `load24` / `base24` | 是 | 24 个时段负荷预测 / 中长期底仓（MWh/小时） |
-| `da_pred24` | 是（v1） | 24 点日前预测价；`null` 表示该时点无预测；用于 `edge_vs_da` |
-| `ticks` / `hours` | 是 | tick 列表（`time_code` 1..24 或 `slot` 0..23）或 `hours: [{hour:0..23,ticks:[...]}]` |
-| `actual_da24` | 否 | 实际日前价；缺失时成交不计入实际对账指标 |
-| `advice24` | 否 | `"buy"` / `"sell"` / `""`；内置 v1 使用 |
-| `prior24` / `prior_role_vol` | 否 | 前场持仓/前场买卖量，默认 0 |
-| `meta.as_of`（或顶层 `as_of`） | 否 | 信号可得日；若晚于 `org_date` 会被判前视并跳过 |
-| `session_start` / `session_end` | 否 | 场次时间窗；为空时以首笔 tick 为开盘且不设上界 |
+| `org_date` / `target_date` | yes | Organization / target dates `YYYY-MM-DD`; filenames may also contain `org__target` |
+| `load24` / `base24` | yes | 24-slot forecast load / medium-long-term base position (MWh/hour) |
+| `da_pred24` | yes for `v1` | 24-slot day-ahead forecast price; `null` means no forecast for that slot; used for `edge_vs_da` |
+| `ticks` / `hours` | yes | Tick list (`time_code` 1..24 or `slot` 0..23), or `hours: [{hour: 0..23, ticks: [...]}]` |
+| `actual_da24` | no | Actual day-ahead price; when absent, actual-settlement metrics exclude the session |
+| `advice24` | no | `"buy"` / `"sell"` / `""`; used by built-in V1 |
+| `prior24` / `prior_role_vol` | no | Prior energy-block net position / prior buy and sell volumes; default 0 |
+| `meta.as_of` (or top-level `as_of`) | no | Signal availability date; if later than `org_date`, the session is rejected as lookahead |
+| `session_start` / `session_end` | no | Session window; when empty, uses first tick as open and no upper bound |
 
-tick 兼容别名：`sale_price1/salePrice1→ask1`、`buy_price1/buyPrice1→bid1`、
-`sale_amount1→ask1_vol`、`buy_amount1→bid1_vol`、`buyEnergyLimit→buy_limit`、
-`sellEnergyLimit→sell_limit`、`bidEffectiveNum→bid_eff`、`tradeRole→trade_role`。
-`ts` 支持 epoch 秒或 ISO 字符串（无时区按北京时间）。
+Tick aliases are supported: `sale_price1/salePrice1→ask1`,
+`buy_price1/buyPrice1→bid1`, `sale_amount1→ask1_vol`,
+`buy_amount1→bid1_vol`, `buyEnergyLimit→buy_limit`,
+`sellEnergyLimit→sell_limit`, `bidEffectiveNum→bid_eff`,
+`tradeRole→trade_role`. `ts` accepts epoch seconds or ISO strings (naive
+timestamps are interpreted as Beijing time).
 
-其他公司只需实现 `ebbt.providers.base.DataProvider`（三个方法：
-`list_sessions` / `validate_session` / `load_session`）即可接入自己的数据库/CSV/API，
-不需要改回测引擎。
+Other datasets can be integrated by implementing
+`ebbt.providers.base.DataProvider` (`list_sessions` / `validate_session` /
+`load_session`) without touching the engine.
 
-## 命令行
+## 🖥️ CLI
 
 ```bash
-# 1. 校验数据（就绪度/前视/跳过原因）
-ebbt validate --data-dir ./my_sessions
-
-# 2. 生成合成示例数据（仅用于试跑）
-python examples/make_synthetic_dataset.py ./demo_data
-
-# 3. 运行内置 V1 参考策略（默认参数）
-ebbt run --data-dir ./demo_data --strategy v1 --out-dir ./run_default
-
-# 参数覆盖（如 R5 阈值 10、R7 买1低于预测≥5）
-ebbt run --data-dir ./demo_data --strategy v1 \
-  --param r5_threshold=10 --param r7_bid_discount=5 --out-dir ./run_exp
-
-# 4. A/B 对比
-ebbt compare --a ./run_default --b ./run_exp --out ./compare_out
-
-# 5. 预编译 C++ 内核（可选）
+ebbt validate --data-dir ./demo_data
+ebbt run --data-dir ./demo_data --strategy v1 --out-dir runs/v1_default
+ebbt strategies
+ebbt compare --a runs/v1_default --b runs/v1_r5_10
 ebbt build-native
 ```
 
-## Python API
+Remote/login commands (optional common-data mode):
 
-```python
-from ebbt import RunConfig, run_backtest, LocalJSONProvider
-
-summary = run_backtest(RunConfig(
-    data_dir="my_sessions",
-    strategy="v1",
-    start_target="2026-09-01",
-    end_target="2026-12-24",
-    out_dir="runs/v1_default",
-    params={"r5_threshold": 10, "r7_bid_discount": 5},
-))
-print(summary["total_edge_vs_actual_da"], summary["edge_vs_actual_per_mwh"])
+```bash
+ebbt login --server https://<console-host>/console --token ebt_xxxxxxxx
+ebbt whoami
+ebbt logout
 ```
 
-自定义数据源：
+`ebbt run` supports `--start-target` / `--end-target` (target-date filters) and
+`--start-org` / `--end-org` (organization-date filters), plus repeatable
+`--param KEY=VALUE` overrides.
 
-```python
-from ebbt import run_backtest
-from ebbt import RunConfig
-from ebbt.providers.base import DataProvider
-from ebbt.models import SessionBundle, SessionKey, SessionValidation
+## 📊 Built-in V1 reference strategy
 
-class MyProvider:
-    def list_sessions(self, start_target=None, end_target=None, start_org=None, end_org=None):
-        ...
-    def validate_session(self, key: SessionKey) -> SessionValidation:
-        ...
-    def load_session(self, key: SessionKey) -> SessionBundle:
-        ...
+The built-in `v1` strategy implements the R1–R8 event rules in
+`src/ebbt/v1_engine.py` (with matching C++17 implementation in
+`src/ebbt/native/core.cpp`). Default parameters:
 
-provider = MyProvider()
-summary = run_backtest(RunConfig(data_dir="(custom)", strategy="v1",
-                                 provider=provider, out_dir="runs/my"))
-```
-
-## 自定义逐 tick 策略（EventStrategy）
-
-```python
-from ebbt import RunConfig, run_backtest, OrderRequest
-from ebbt.strategies import EventStrategy, register_event_strategy
-
-class DipBuy(EventStrategy):
-    id = "dip_buy"
-    default_params = {"dip": 3.0, "amount": 1.0, "depth_cap": True,
-                      "open_cooldown_sec": 120, "min_order_gap_sec": 10}
-    allowed_params = set(default_params)
-
-    def reset(self):
-        self._done = set()
-
-    def on_session_start(self, bundle, portfolio, params):
-        self._done = set()
-        self._da = list(bundle.da_pred24)
-
-    def on_tick(self, event, snapshot, portfolio, params):
-        slot = int(event["slot"])
-        if slot in self._done or self._da[slot] is None:
-            return None
-        if event["ask1"] <= float(self._da[slot]) - float(params["dip"]):
-            self._done.add(slot)
-            return OrderRequest(slot=slot, action="buy",
-                                amount=float(params["amount"]),
-                                rule="DIP", reason="ask below forecast")
-        return None
-
-register_event_strategy(DipBuy())
-run_backtest(RunConfig(data_dir="my_sessions", strategy="dip_buy"))
-```
-
-示例文件：`examples/custom_strategy.py`；运行：
-`python examples/custom_strategy.py ./demo_data`。
-
-事件循环细节：
-- 每个 tick 到达时先更新对应时点 `MarketSnapshot`（未到达时点不可见，避免未来函数）；
-- `on_tick` 返回 `None` / 单个 `OrderRequest` / 列表；
-- 默认 `depth_cap=True`：单笔数量受 `ask1_vol/bid1_vol` 与 `buy_limit/sell_limit` 限制；
-- 可选 `open_cooldown_sec`（开盘冷却）与 `min_order_gap_sec`（全局成交间隔）；
-- 启动/结束/成交回调：`on_session_start` / `on_fill` / `on_session_end`。
-
-## 内置参考策略 V1
-
-默认参数（与内部实盘策略一致）：
-
-| 参数 | 默认 | 说明 |
+| Parameter | Default | Description |
 |---|---:|---|
-| `r5_threshold` | 5.0 | R5 反向价差阈值（元/MWh） |
-| `r7_bid_discount` | 0.0 | R7 中性偏买额外要求买1低于预测的幅度 |
-| `neutral_skip_hours` | `"10-15"` | 中性买卖 R7/R8 不生效时段 |
-| `r5_skip_hours` | `"10-15"` | 反向 R5 不生效时段 |
-| `disabled_rules` | `[]` | 关闭指定规则，如 `"R3"` / `"R3,R7"` |
-| `depth_cap` | `true` | 是否按盘口量/额度限制单笔量 |
-| `allow_refill` | `true` | 同场同时点同方向是否允许分批补单 |
-| `open_cooldown_sec` | 120 | 开盘冷却秒数 |
-| `order_gap_sec` | 10 | 两次申报最小间隔秒数 |
-| `strong_buy_amount` | 30.0 | R1 单笔强买上限（MWh） |
+| `r5_threshold` | `5.0` | R5 reverse-spread threshold (yuan/MWh) |
+| `r7_bid_discount` | `0.0` | R7 additional requirement: bid1 must be below forecast by at least this amount |
+| `neutral_skip_hours` | `"10-15"` | Slots where neutral R7/R8 are disabled |
+| `r5_skip_hours` | `"10-15"` | Slots where reverse R5 is disabled |
+| `disabled_rules` | `[]` | Disable specific rules, e.g. `"R3"` or `"R3,R7"` |
+| `depth_cap` | `true` | Cap order quantity by book volume and available limits |
+| `allow_refill` | `true` | Allow same-slot, same-direction batch top-ups within a session |
+| `open_cooldown_sec` | `120` | No signals during the first N seconds after open |
+| `order_gap_sec` | `10` | Minimum gap between two submitted intents |
+| `strong_buy_amount` | `30.0` | R1 strong-buy cap (MWh) |
 
-规则 R1–R8 细节见 `src/ebbt/v1_engine.py` 模块文档（与内部策略同口径；不含内部 R9 研究规则）。
-
-## 远程公共数据模式（登录我方服务器）
-
-其他售电公司不需要自备 tick / 交易日历 / 实际日前价 / 预测日前价 / advice24：
-只需一个只读 API Token + 自己的私有数据（底仓 `base24`、预测用电 `load24`、可选实际用电 `actual_load24`）。
-
-### 1. 管理员发放 API Token（按公司）
-
-在服务器上执行（或在管理员本机通过 SSH）：
+Example override:
 
 ```bash
-cd /home/ubuntu/gcl_app
-venv/bin/python3 tools/console_server/ebbt_tokens.py create \
-  --company partner_co --name "某售电公司回测"
-# 输出 token 仅显示一次，服务端只保存 SHA-256；把 ebt_xxx 安全发给对应公司
-# 吊销：... ebbt_tokens.py revoke --token-id tok_xxx
+ebbt run --data-dir ./demo_data --strategy v1 \
+  --param r5_threshold=10 \
+  --param r7_bid_discount=5 \
+  --param disabled_rules=R3 \
+  --out-dir runs/v1_experiment
 ```
 
-管理员 HTTP API（需管理员 `admin_secret` 签名/登录）：
-`POST /api/ebbt/admin/tokens`（`{"company": "...", "name": "..."}`）、
-`GET /api/ebbt/admin/tokens`、`POST /api/ebbt/admin/tokens/revoke`。
+## 📤 Output artifacts
 
-### 2. 公司侧登录并回测
+Each `run` writes the following files under `--out-dir`:
+
+| File | Contents |
+|---|---|
+| `summary.json` | Overall / per-rule / per-month / rule×month / direction×month metrics plus `validation` |
+| `run_manifest.json` | Requested and effective params, input paths, validation summary, artifact SHA-256, replay command |
+| `report.md` | Human-readable Markdown report |
+| `universe.csv` | All calendar sessions with readiness, skip reasons, and tested flag |
+| `sessions.csv` | Per-session metrics for tested sessions |
+| `trades.csv` | Trade details including `edge_vs_da` and `edge_vs_actual_da` |
+| `rules.csv` / `monthly.csv` / `rules_monthly.csv` / `directions_monthly.csv` | Aggregated breakdown tables |
+
+Metric definitions:
+- `edge_vs_da` = edge versus `da_pred24` (buy: `(da_pred − exec_px) × amount`;
+  sell: `(exec_px − da_pred) × amount`); `edge_per_mwh = Σedge / Σvolume`.
+- `edge_vs_actual_da` uses `actual_da24`; sessions without actual prices are
+  excluded from actual-settlement metrics.
+- Actual win rate = count of trades with `edge_vs_actual_da > 0` divided by count
+  of trades with an actual price.
+- Quantities are rounded down to `0.1 MWh`; fills assume immediate execution at
+  the opposite best quote (`ask1` for buys, `bid1` for sells).
+
+## ☁️ Remote common-data mode (optional)
+
+Other companies do not need to maintain local ticks / trading calendar / actual
+day-ahead prices / forecast prices / `advice24`. With a read-only API token,
+they can fetch shared common data and keep only their own private inputs
+(`base24`, `load24`, optional `actual_load24`) locally.
 
 ```bash
-# 登录（保存到 ~/.config/ebbt/credentials.json，权限 600）
-ebbt login --server https://1.15.103.145/console \
-  --token ebt_xxxxxxxxxxxxxxxx
-# 包内已附带 gcl-ca.crt 作为额外信任根；如服务器证书更换可用 --ca-bundle <path> 覆盖
+# Login (saves credentials to ~/.config/ebbt/credentials.json, mode 600)
+# A bundled gcl-ca.crt is used as an extra trust root; override with --ca-bundle
+ebbt login --server https://<console-host>/console --token ebt_xxxxxxxx
 
-ebbt whoami   # 显示公司/权限范围
-ebbt logout   # 清除本地凭据
+ebbt whoami
 
-# 本地私有数据：每份 JSON 只需自己的底仓/预测用电/实际用电
-# ./my_company/private/2026-12-24.json 或 ./my_company/2026-12-24.json
+# Private input files: ./my_company/private/2026-12-24.json or ./my_company/2026-12-24.json
 ebbt run --private-data ./my_company \
   --start-target 2026-09-01 --end-target 2026-12-24 \
-  --strategy v1 --out-dir ./run_my_company
+  --strategy v1 --out-dir runs/my_company
 ```
 
-私有数据 JSON 格式（按 `target_date` 匹配；也可写 `org_date` 精确匹配）：
+Private-data JSON (matched by `target_date`, or exact `org_date` if provided):
 
 ```json
 {
   "target_date": "2026-12-24",
-  "load24": [12.1, "... 24 个数字：预测用电 MWh/小时"],
-  "base24": [6.0, "... 24 个数字：中长期底仓 MWh/小时"],
-  "actual_load24": [11.8, "... 可选：实际用电 24 点"],
-  "prior24": [0.0, "... 可选：前场能量块净持仓 24 点"],
+  "load24": [12.1, "... 24 forecast load values (MWh/hour)"],
+  "base24": [6.0, "... 24 base position values (MWh/hour)"],
+  "actual_load24": [11.8, "... optional: 24 actual load values"],
+  "prior24": [0.0, "... optional: prior energy-block net position"],
   "prior_role_vol": {"1": 0.0, "2": 0.0}
 }
 ```
 
-### 3. 远程公共数据 API（只读，Bearer Token）
+Read-only common-data endpoints (Bearer token):
 
 ```text
-GET /api/ebbt/common/me                      # Token 所属公司/权限
+GET /api/ebbt/common/me                      # token company / scopes
 GET /api/ebbt/common/sessions?start_target=&end_target=
 GET /api/ebbt/common/calendar
-GET /api/ebbt/common/session/{org}__{target} # advice24/hints24/da_pred24/actual_da24/场次窗口
+GET /api/ebbt/common/session/{org}__{target} # advice24/hints24/da_pred24/actual_da24/window
 GET /api/ebbt/common/ticks/{org}__{target}   # 5s tick gzip JSON
 ```
 
-服务端公共数据目录：`/home/ubuntu/gcl_app/数据/output/公共/eb_auto/backfill/`
-（`boundary/` 364 场、`timesfm/` 364 场、`ticks/` 364 场、`actual_da/` 177 个标的日）。
-Token 默认 scope=`common:read`，只能读取上述公共数据，不能调用上传/注册/写接口。
-库端会把公共数据缓存在 `~/.cache/ebbt/remote/<server-hash>/`（可用 `EBT_CACHE_DIR` 覆盖），
-重复运行不重复下载 tick/场次元数据。
+Remote responses are cached under `~/.cache/ebbt/remote/<server-hash>/`
+(override with `EBT_CACHE_DIR`), so repeated runs do not re-download ticks or
+session metadata. Tokens are read-only (`common:read`) and cannot call
+upload/register/write endpoints.
 
-## 输出产物
+## ⚙️ Native C++ kernel (optional)
 
-每次 `run` 在 `--out-dir` 生成：
+- Source: `src/ebbt/native/core.cpp` (shipped inside the package).
+- Cache directory: `$EBT_NATIVE_CACHE` or `~/.cache/ebbt/`.
+- Compiler: `CXX` environment variable or `clang++` / `g++` / `c++`.
+- First run or source update triggers automatic compilation; if compilation or
+  loading fails, `ebbt` falls back to `v1_engine.run_v1_session_py` with
+  field-by-field identical results.
+- Pre-build explicitly with `ebbt build-native` (or `--force`).
 
-- `summary.json`：总体 / 分规则 / 分月 / 规则×月 / 方向×月 + `validation`
-- `run_manifest.json`：参数（请求+生效）、数据目录、校验统计、产物 sha256、复现命令
-- `report.md`：可读报告
-- `universe.csv`：全部场次就绪度/跳过原因/是否实测
-- `sessions.csv`、`trades.csv`、`rules.csv`、`monthly.csv`、`rules_monthly.csv`、`directions_monthly.csv`
+## 📁 Project layout
 
-指标口径：
-- `edge_vs_da` = 相对 `da_pred` 的价差收益（买入 `(da_pred - 成交价) × 量`；卖出 `(成交价 - da_pred) × 量`）；汇总 `edge_per_mwh = Σedge / Σ量`；
-- `edge_vs_actual_da` 用 `actual_da24`，缺失时不计入实际对账；
-- 实际胜率 = `edge_vs_actual_da > 0` 笔数 / 有实际价的笔数；
-- 0.1 MWh 向下取整；即时按对手价成交。
-
-## 原生 C++ 内核（可选）
-
-- 源文件：`src/ebbt/native/core.cpp`（随包分发）；
-- 缓存目录：`$EBT_NATIVE_CACHE` 或 `~/.cache/ebbt/`；首次运行/源码更新自动编译；
-- 编译器：`CXX` 环境变量或 `clang++/g++/c++`；
-- 编译失败/无编译器：自动退回 `v1_engine.run_v1_session_py`，结果逐字段一致；
-- 预编译：`ebbt build-native`。
-
-## 发布与开发检查
-
-```bash
-cd packages/ebbt
-pytest -q
-python -m pip wheel . --no-deps -w dist
-# 确认 wheel 内含 ebbt/native/core.cpp，且不包含任何数据/凭据
-unzip -l dist/eb_backtest-*.whl
+```text
+examples/
+  make_synthetic_dataset.py     Synthetic session generator (no real data)
+  custom_strategy.py            EventStrategy + SimBroker example
+src/ebbt/
+  models.py                     SessionBundle / SessionKey / TickSeries / validation
+  engine.py / v1_engine.py      Event loop + built-in V1 Python reference
+  native.py / native/core.cpp   Optional C++17 native kernel
+  broker.py                     OrderRequest / MarketSnapshot / Portfolio / SimBroker
+  providers/                    LocalJSON / LocalPrivate / RemoteCommon / Composite
+  strategies/                   StrategyAdapter / EventStrategy / V1 adapter
+  runner.py                     RunConfig / run_backtest / artifact orchestration
+  metrics.py / report.py        Metric aggregation / report + manifest writer
+  cli.py / credentials.py       `ebbt` CLI and local credential storage
+tests/                          pytest suite (synthetic data only)
+.github/workflows/ci.yml        Python 3.10–3.12 pytest + native build + wheel
 ```
 
-- 本目录不包含内部 `config`、云端接口、TDengine 凭据、真实业务数据或内部 API token；
-- 远程模式凭据仅存放用户本机 `~/.config/ebbt/credentials.json`（600）或环境变量，库代码不含任何 token；
-- 许可证为 **PolyForm Noncommercial 1.0.0**（非商业）；公开仓库建议名 `eb-backtest`；
-- ⚠ 若其他售电公司要把库用于商业经营/盈利，PolyForm Noncommercial 不允许，需要另签商业授权或采用双许可；
-- 如需把内部实盘适配器/策略作为私有扩展，建议另建私有插件仓库通过
-  `DataProvider` / `StrategyAdapter` 接入，而不是合入公共库。
+## 🧪 Development & CI
+
+```bash
+pip install -e ".[dev]"
+ebbt build-native
+pytest -q
+python -m pip wheel . --no-deps -w dist
+```
+
+The included GitHub Actions workflow runs tests on Python 3.10, 3.11, and 3.12,
+builds the native C++ kernel, and verifies wheel creation.
+
+## 🔐 License & usage notice
+
+This repository is licensed under the **PolyForm Noncommercial License 1.0.0**:
+
+https://polyformproject.org/licenses/noncommercial/1.0.0
+
+See [`LICENSE`](LICENSE). The software is provided for **non-commercial use
+only**; commercial use requires a separate license. No commercial support,
+warranty, or SLA is provided.
+
+This repository does not contain real market data, customer data, production
+credentials, or internal API tokens. Example datasets are synthetic and
+generated locally for demonstration/testing.
+
+## 📚 Further reading
+
+- [Built-in V1 Python event engine](src/ebbt/v1_engine.py)
+- [C++ native event core](src/ebbt/native/core.cpp)
+- [Broker & execution model](src/ebbt/broker.py)
+- [Data providers](src/ebbt/providers/)
+- [Strategy base classes](src/ebbt/strategies/base.py)
+- [Synthetic dataset generator](examples/make_synthetic_dataset.py)
+- [Custom strategy example](examples/custom_strategy.py)
+- [Test suite](tests/) · [CI workflow](.github/workflows/ci.yml)
+
+## 🤝 Feedback & contributing
+
+Questions, bug reports, and suggestions are welcome—please open a GitHub issue.
+Please keep discussions aligned with the non-commercial usage policy and avoid
+posting real market data, customer information, or credentials in issues.
+
+Created and maintained by [EasyMoneySniper-DJ](https://github.com/EasyMoneySniper-DJ).
+
+Copyright (c) 2026 EasyMoneySniper-DJ.
