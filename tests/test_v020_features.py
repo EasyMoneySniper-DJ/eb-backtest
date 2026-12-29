@@ -1,0 +1,188 @@
+# -*- coding: utf-8 -*-
+"""v0.2.0: 最新 V1 规则同步、日稳定性/权益产物与终端/图形展示。"""
+from __future__ import annotations
+
+import copy
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from make_synthetic_dataset import make_session_doc, make_synthetic_dataset
+from ebbt import SessionBundle, SessionKey, TickSeries, run_backtest, RunConfig, v1_engine
+from ebbt.ticks import normalize_ticks
+
+BJT = timezone(timedelta(hours=8))
+
+
+def _bundle(doc: dict) -> SessionBundle:
+    key = SessionKey(doc["org_date"], doc["target_date"], 1)
+    return SessionBundle(
+        key=key,
+        session_start=doc["session_start"], session_end=doc["session_end"],
+        load24=doc["load24"], base24=doc["base24"], prior24=doc["prior24"],
+        da_pred24=doc["da_pred24"], advice24=doc["advice24"],
+        actual_da24=doc["actual_da24"], signals24=doc["signals24"],
+        hints24=doc["hints24"], prior_role_vol=doc["prior_role_vol"],
+        ticks=normalize_ticks({"ticks": doc["ticks"]}),
+    )
+
+
+def _one_tick_bundle(advice: str, ask: float, bid: float, *, da: float = 400.0,
+                     load: float = 10.0, base: float = 6.0) -> SessionBundle:
+    org = "2026-12-21"
+    ts = datetime(2026, 12, 21, 14, 0, 0, tzinfo=BJT).timestamp()
+    doc = {
+        "org_date": org, "target_date": "2026-12-24",
+        "session_start": "14:00", "session_end": "16:00",
+        "load24": [load] * 24, "base24": [base] * 24, "prior24": [0.0] * 24,
+        "da_pred24": [da] * 24, "advice24": [advice] * 24,
+        "actual_da24": [da] * 24, "signals24": [""] * 24, "hints24": [""] * 24,
+        "prior_role_vol": {"1": 0.0, "2": 0.0},
+        "ticks": [{
+            "ts": ts, "time_code": 1, "ask1": ask, "bid1": bid,
+            "ask1_vol": 50.0, "bid1_vol": 50.0,
+            "buy_limit": 100.0, "sell_limit": 100.0, "bid_eff": 1, "trade_role": "",
+        }],
+    }
+    return _bundle(doc)
+
+
+def _run_both(bundle: SessionBundle, params: dict) -> list[dict]:
+    py = v1_engine.run_v1_session_py(bundle, params)
+    from ebbt import native
+    if native.available():
+        nt = native.run_v1_session(bundle, params)
+        assert nt == py
+    return py
+
+
+def _params(**kwargs) -> dict:
+    base = {
+        "r5_threshold": 5.0, "r7_bid_discount": 0.0,
+        "neutral_skip_hours": set(), "r5_skip_hours": set(),
+        "skip_trade_hours": set(), "disabled_rules": [],
+        "depth_cap": False, "allow_refill": True,
+        "open_cooldown_sec": 0, "order_gap_sec": 0,
+        "strong_buy_amount": 30.0, "max_spread_abs": 0.0, "max_spread_pct": 0.0,
+    }
+    base.update(kwargs)
+    return base
+
+
+def test_v1_r1_fixed_30_and_prior_cap():
+    b = _one_tick_bundle("buy", 360.0, 359.0, da=400.0, load=12.0, base=6.0)
+    trades = _run_both(b, _params())
+    assert trades and trades[0]["rule"] == "R1"
+    assert trades[0]["amount_mwh"] == 30.0  # 允许超买，不再被 load-total 截断
+    b2 = _one_tick_bundle("buy", 360.0, 359.0, da=400.0, load=12.0, base=6.0)
+    b2.prior_r1_used = {0: 20.0}
+    trades2 = _run_both(b2, _params())
+    assert trades2 and trades2[0]["amount_mwh"] == 10.0
+    b3 = _one_tick_bundle("buy", 360.0, 359.0, da=400.0, load=12.0, base=6.0)
+    b3.prior_r1_used = {0: 30.0}
+    assert _run_both(b3, _params()) == []
+
+
+def test_v1_r5_uses_executable_edge():
+    # 建议买：卖出看买1，bid1-da=12 >= 10 触发 R5 卖出（ask1-da 仅 8）
+    b = _one_tick_bundle("buy", 408.0, 412.0, da=400.0, load=12.0, base=10.0)
+    trades = _run_both(b, _params(r5_threshold=10.0))
+    assert trades and trades[0]["rule"] == "R5" and trades[0]["action"] == "sell"
+    # 建议卖：买入看卖1，ask1-da=-12 <= -10 触发 R5 买入（bid1-da 仅 -8）
+    b2 = _one_tick_bundle("sell", 388.0, 392.0, da=400.0, load=10.0, base=0.0)
+    trades2 = _run_both(b2, _params(r5_threshold=10.0))
+    assert trades2 and trades2[0]["rule"] == "R5" and trades2[0]["action"] == "buy"
+
+
+def test_v1_r7_r8_thresholds_aligned():
+    # 中性便宜 15 元 -> 新分档 10~20 为 90% 仓位（旧版为 110%）
+    b = _one_tick_bundle("", 385.0, 384.0, da=400.0, load=10.0, base=0.0)
+    trades = _run_both(b, _params())
+    assert trades and trades[0]["rule"] == "R7"
+    assert trades[0]["amount_mwh"] == pytest.approx(9.0)
+    # 中性偏贵 15 元 -> 新分档 10~20 为 40% 仓位（旧版为 25%）
+    b2 = _one_tick_bundle("", 416.0, 415.0, da=400.0, load=10.0, base=10.0)
+    trades2 = _run_both(b2, _params())
+    assert trades2 and trades2[0]["rule"] == "R8"
+    assert trades2[0]["amount_mwh"] == pytest.approx(6.0)
+
+
+def test_v1_skip_and_spread_protection():
+    b = _one_tick_bundle("buy", 360.0, 359.0, da=400.0, load=12.0, base=6.0)
+    assert _run_both(b, _params(skip_trade_hours={1})) == []
+    b2 = _one_tick_bundle("buy", 380.0, 370.0, da=400.0, load=12.0, base=6.0)
+    # 盘口价差 10 元 > max_spread_abs=5 -> 保护跳过
+    assert _run_both(b2, _params(max_spread_abs=5.0)) == []
+
+
+def test_runner_shares_r1_cap_across_same_target(tmp_path):
+    data = tmp_path / "data"
+    (data / "sessions").mkdir(parents=True)
+    for org in ("2026-12-21", "2026-12-22"):
+        doc = make_session_doc(org, "2026-12-24", seed=1)
+        da = 400.0
+        doc["da_pred24"] = [da] * 24
+        doc["advice24"] = ["buy"] + [""] * 23
+        doc["load24"] = [12.0] * 24
+        doc["base24"] = [6.0] * 24
+        ts = datetime(2026, 12, int(org[-2:]), 14, 0, 0, tzinfo=BJT).timestamp()
+        doc["ticks"] = [{
+            "ts": ts, "time_code": 1, "ask1": 360.0, "bid1": 359.0,
+            "ask1_vol": 100.0, "bid1_vol": 100.0,
+            "buy_limit": 100.0, "sell_limit": 100.0, "bid_eff": 1, "trade_role": "",
+        }]
+        (data / "sessions" / f"{org}__2026-12-24.json").write_text(
+            json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "run"
+    summary = run_backtest(RunConfig(
+        data_dir=data, strategy="v1", out_dir=out,
+        params={"depth_cap": False, "open_cooldown_sec": 0, "order_gap_sec": 0,
+                "neutral_skip_hours": "none", "r5_skip_hours": "none"},
+    ), verbose=False)
+    import csv
+    with (out / "trades.csv").open(encoding="utf-8-sig") as fh:
+        trades = list(csv.DictReader(fh))
+    r1 = [t for t in trades if t["rule"] == "R1"]
+    assert len(r1) == 1
+    assert float(r1[0]["amount_mwh"]) == pytest.approx(30.0)
+    assert summary["total_orders"] >= 1
+
+
+def test_daily_stability_equity_artifacts_and_show(tmp_path, capsys):
+    data = tmp_path / "data"
+    make_synthetic_dataset(data, count=3)
+    out = tmp_path / "run"
+    summary = run_backtest(RunConfig(data_dir=data, strategy="v1", out_dir=out), verbose=False)
+    assert isinstance(summary["daily"], list) and summary["daily"]
+    assert summary["stability"]["days"] >= 1
+    for name in ("daily.csv", "equity_curve.csv", "equity_curve.svg"):
+        assert (out / name).is_file(), name
+    manifest = json.loads((out / "run_manifest.json").read_text(encoding="utf-8"))
+    assert "daily.csv" in manifest["artifacts"] and "equity_curve.svg" in manifest["artifacts"]
+    from ebbt.cli import main
+    assert main(["show", "--dir", str(out)]) == 0
+    txt = capsys.readouterr().out
+    assert "日稳定性" in txt and "累计收益" in txt
+
+
+def test_chart_html_from_provider(tmp_path):
+    pytest.importorskip("plotly")
+    pytest.importorskip("pandas")
+    data = tmp_path / "data"
+    make_synthetic_dataset(data, count=3)
+    out = tmp_path / "run"
+    run_backtest(RunConfig(data_dir=data, strategy="v1", out_dir=out), verbose=False)
+    from ebbt.visualize import make_chart
+    p = make_chart(out, "2026-12-24", data_dir=data)
+    assert p.is_file() and p.name == "chart_2026-12-24.html"
+    txt = p.read_text(encoding="utf-8")
+    assert "能量块回测" in txt and "2026-12-24" in txt
+    # CLI chart 也走通
+    from ebbt.cli import main
+    p2 = tmp_path / "cli_chart.html"
+    assert main(["chart", "--dir", str(out), "--target-date", "2026-12-24",
+                 "--data-dir", str(data), "--out", str(p2)]) == 0
+    assert p2.is_file()

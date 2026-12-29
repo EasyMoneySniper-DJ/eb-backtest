@@ -106,6 +106,182 @@ def session_rows(usable_avail: list[dict[str, Any]],
     return rows
 
 
+
+def build_daily(sessions: list[dict[str, Any]],
+                trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按标的日聚合日度盈亏与累计权益曲线（同一标的日 T1/T2 合并为一天）。
+
+    - 日盈亏（actual_edge）= 当日 edge_vs_actual_da 之和；仅含实际日前价；
+    - 累计权益以 0 为起点，按标的日升序累加；
+    - 回撤 = 历史峰值 - 当前累计权益（元）；drawdown_pct 以峰值 >0 为分母。
+    """
+    trades_by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    sessions_by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for t in trades:
+        tgt = str(t.get("target_date") or "")
+        if tgt:
+            trades_by_day[tgt].append(t)
+    for sess in sessions:
+        tgt = str(sess.get("target_date") or "")
+        if tgt:
+            sessions_by_day[tgt].append(sess)
+    days = sorted(set(trades_by_day) | set(sessions_by_day))
+    out: list[dict[str, Any]] = []
+    cum_actual = 0.0
+    cum_da = 0.0
+    peak_actual = 0.0
+    for day in days:
+        trs = trades_by_day.get(day, [])
+        sess = sessions_by_day.get(day, [])
+        m = _order_metrics(trs)
+        has_actual = any(bool(x.get("has_actual_da")) for x in sess)
+        actual_trades = [t for t in trs if _edge_actual(t) is not None]
+        if has_actual or actual_trades:
+            day_actual: float | None = round(sum(_edge_actual(t) or 0.0 for t in actual_trades), 2)
+        else:
+            day_actual = None
+        day_da = round(sum(_edge_da(t) for t in trs), 2)
+        if day_actual is not None:
+            cum_actual = round(cum_actual + day_actual, 2)
+        cum_da = round(cum_da + day_da, 2)
+        if day_actual is not None and cum_actual > peak_actual:
+            peak_actual = cum_actual
+        drawdown = round(max(0.0, peak_actual - cum_actual), 2) if peak_actual > 0 else 0.0
+        drawdown_pct = round(drawdown / peak_actual, 4) if peak_actual > 0 else None
+        out.append({
+            "target_date": day,
+            "month": day[:7],
+            "sessions": len(sess),
+            "orders": m["orders"],
+            "buy_orders": m["buy_orders"],
+            "sell_orders": m["sell_orders"],
+            "turnover_mwh": m["turnover_mwh"],
+            "edge_vs_da": day_da,
+            "edge_vs_actual": day_actual,
+            "edge_vs_actual_per_mwh": m["edge_vs_actual_per_mwh"],
+            "actual_orders": m["actual_orders"],
+            "actual_wins": m["actual_wins"],
+            "win_rate_actual": m["win_rate_actual"],
+            "cumulative_edge_vs_da": cum_da,
+            "cumulative_edge_vs_actual": cum_actual,
+            "peak_edge_vs_actual": round(peak_actual, 2),
+            "drawdown_actual": drawdown,
+            "drawdown_pct": drawdown_pct,
+        })
+    return out
+
+
+def daily_stability(daily: list[dict[str, Any]]) -> dict[str, Any]:
+    """日度稳定性指标：Sharpe/Sortino/最大回撤/连亏/盈利日占比等。
+
+    注意：当前回测未定义初始资金，Sharpe 以「每日实际 Edge（元）」为日收益序列
+    （无风险利率=0，252 交易日年化，样本标准差 ddof=1）。它反映日盈亏稳定性；
+    如跨资金规模比较，应按相同资金基数或额外提供资金曲线收益率口径。
+    """
+    rows = [r for r in daily if r.get("edge_vs_actual") is not None]
+    vals = [float(r["edge_vs_actual"]) for r in rows]
+    n = len(vals)
+    base = {
+        "basis": "按标的日聚合（同标的日 T1/T2 合并）；日收益=当日实际日前 Edge(元)",
+        "days": n,
+        "sharpe_annualized": None,
+        "sortino_annualized": None,
+        "max_drawdown": 0.0,
+        "max_drawdown_pct": None,
+        "max_drawdown_start": None,
+        "max_drawdown_end": None,
+        "win_days": 0,
+        "loss_days": 0,
+        "flat_days": 0,
+        "win_day_rate": None,
+        "avg_daily_edge": None,
+        "median_daily_edge": None,
+        "std_daily_edge": None,
+        "best_day": None,
+        "worst_day": None,
+        "profit_factor": None,
+        "longest_loss_streak": 0,
+        "longest_win_streak": 0,
+        "annualized_edge_252": None,
+        "calmar": None,
+        "risk_free_rate": 0.0,
+        "periods_per_year": 252,
+    }
+    if n == 0:
+        return base
+    mean = sum(vals) / n
+    sv = sorted(vals)
+    median = sv[n // 2] if n % 2 == 1 else (sv[n // 2 - 1] + sv[n // 2]) / 2.0
+    var = sum((v - mean) ** 2 for v in vals) / (n - 1) if n > 1 else 0.0
+    std = math.sqrt(var)
+    downside_sq = sum((min(v, 0.0)) ** 2 for v in vals) / n
+    downside = math.sqrt(downside_sq)
+    sharpe = (mean / std * math.sqrt(252.0)) if std > 1e-12 else None
+    sortino = (mean / downside * math.sqrt(252.0)) if downside > 1e-12 else None
+    win_days = sum(1 for v in vals if v > 0)
+    loss_days = sum(1 for v in vals if v < 0)
+    flat_days = n - win_days - loss_days
+    pos_sum = sum(v for v in vals if v > 0)
+    neg_sum = -sum(v for v in vals if v < 0)
+    profit_factor = round(pos_sum / neg_sum, 4) if neg_sum > 1e-12 else None
+    best_row = max(rows, key=lambda r: float(r["edge_vs_actual"]))
+    worst_row = min(rows, key=lambda r: float(r["edge_vs_actual"]))
+    # 最大回撤及起止日期（按标的日顺序）
+    peak_val = 0.0
+    peak_date = None
+    max_dd = 0.0
+    max_dd_pct = None
+    dd_start = dd_end = None
+    cur_loss = cur_win = max_loss = max_win = 0
+    for r in rows:
+        v = float(r["edge_vs_actual"])
+        if v < 0:
+            cur_loss += 1
+            cur_win = 0
+            max_loss = max(max_loss, cur_loss)
+        elif v > 0:
+            cur_win += 1
+            cur_loss = 0
+            max_win = max(max_win, cur_win)
+        else:
+            cur_loss = 0
+            cur_win = 0
+        cum = float(r["cumulative_edge_vs_actual"])
+        if cum > peak_val:
+            peak_val = cum
+            peak_date = r["target_date"]
+        dd = peak_val - cum if peak_val > 0 else 0.0
+        if dd > max_dd + 1e-9:
+            max_dd = dd
+            max_dd_pct = dd / peak_val if peak_val > 0 else None
+            dd_start = peak_date
+            dd_end = r["target_date"]
+    ann_edge = mean * 252.0
+    calmar = (ann_edge / max_dd) if max_dd > 1e-12 else None
+    base.update({
+        "win_days": win_days,
+        "loss_days": loss_days,
+        "flat_days": flat_days,
+        "win_day_rate": round(win_days / n, 4),
+        "avg_daily_edge": round(mean, 2),
+        "median_daily_edge": round(median, 2),
+        "std_daily_edge": round(std, 2),
+        "sharpe_annualized": round(sharpe, 4) if sharpe is not None else None,
+        "sortino_annualized": round(sortino, 4) if sortino is not None else None,
+        "max_drawdown": round(max_dd, 2),
+        "max_drawdown_pct": round(max_dd_pct, 4) if max_dd_pct is not None else None,
+        "max_drawdown_start": dd_start,
+        "max_drawdown_end": dd_end,
+        "best_day": {"date": best_row["target_date"], "edge": best_row["edge_vs_actual"]},
+        "worst_day": {"date": worst_row["target_date"], "edge": worst_row["edge_vs_actual"]},
+        "profit_factor": profit_factor,
+        "longest_loss_streak": max_loss,
+        "longest_win_streak": max_win,
+        "annualized_edge_252": round(ann_edge, 2),
+        "calmar": round(calmar, 4) if calmar is not None else None,
+    })
+    return base
+
 def aggregate(trades: list[dict[str, Any]], sessions: list[dict[str, Any]]) -> dict[str, Any]:
     overall = _order_metrics(trades)
     # 实际对账场次：可用场次中有实际日前价（无论是否有成交）
@@ -190,11 +366,20 @@ def aggregate(trades: list[dict[str, Any]], sessions: list[dict[str, Any]]) -> d
                 "degree_return_actual": m["edge_vs_actual_per_mwh"],
             })
 
+    daily = build_daily(sessions, trades)
+    stability = daily_stability(daily)
     summary = {
         **overall,
         "rule_summary": rule_summary,
         "monthly": monthly,
         "rules_monthly": rules_monthly,
         "directions_monthly": directions_monthly,
+        "daily": daily,
+        "stability": stability,
+        # 扁平别名，便于 compare_runs / 外部读取
+        "sharpe_daily": stability.get("sharpe_annualized"),
+        "max_drawdown_actual": stability.get("max_drawdown"),
+        "win_day_rate": stability.get("win_day_rate"),
+        "profit_factor": stability.get("profit_factor"),
     }
     return summary

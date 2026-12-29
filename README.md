@@ -40,9 +40,16 @@ API tokens, or pretrained model weights.
   are rejected/skipped fail-closed during validation.
 - **Reproducible artifacts** — `summary.json`, `run_manifest.json` (requested and
   effective params, validation, artifact SHA-256, replay command), `report.md`,
-  and CSV details.
+  CSV details, daily stability/equity outputs (`daily.csv` / `equity_curve.csv` /
+  `equity_curve.svg`).
+- **Daily stability analytics** — per-target-day aggregation (T1/T2 merged),
+  annualized Sharpe/Sortino, max drawdown & dates, win-day rate, profit factor,
+  winning/losing streaks, and cumulative equity curve.
+- **Terminal & chart views** — `ebbt show` renders stability metrics, equity
+  curve (Braille) and recent/worst days in the terminal; `ebbt chart` renders a
+  self-contained single-day 24-slot price + buy/sell marker HTML report.
 - **A/B comparison** — `ebbt compare --a runA --b runB` reports overall, per-rule,
-  and per-month deltas.
+  and per-month deltas plus daily-stability summary metrics.
 - **Optional C++17 native kernel** — accelerates the built-in V1 event loop;
   builds automatically on first use, or via `ebbt build-native`.
 - **Optional remote common-data mode** — read-only API token access to shared
@@ -94,6 +101,12 @@ ebbt validate --data-dir demo_data
 
 # Run the built-in V1 reference strategy
 ebbt run --data-dir demo_data --strategy v1 --out-dir runs/v1_default
+
+# Terminal stability report + equity curve
+ebbt show --dir runs/v1_default
+
+# Single-day 24-slot price & trade markers HTML (requires [viz] extras)
+ebbt chart --dir runs/v1_default --target-date 2026-12-24 --data-dir demo_data
 
 # Run an experiment with an overridden parameter and compare A/B
 ebbt run --data-dir demo_data --strategy v1 \
@@ -247,6 +260,8 @@ Other datasets can be integrated by implementing
 ```bash
 ebbt validate --data-dir ./demo_data
 ebbt run --data-dir ./demo_data --strategy v1 --out-dir runs/v1_default
+ebbt show --dir runs/v1_default
+ebbt chart --dir runs/v1_default --target-date 2026-12-24 --data-dir ./demo_data
 ebbt strategies
 ebbt compare --a runs/v1_default --b runs/v1_r5_10
 ebbt build-native
@@ -276,12 +291,15 @@ The built-in `v1` strategy implements the R1–R8 event rules in
 | `r7_bid_discount` | `0.0` | R7 additional requirement: bid1 must be below forecast by at least this amount |
 | `neutral_skip_hours` | `"10-15"` | Slots where neutral R7/R8 are disabled |
 | `r5_skip_hours` | `"10-15"` | Slots where reverse R5 is disabled |
+| `skip_trade_hours` | `"none"` | Slots where all trading is disabled (optional global blackout) |
+| `max_spread_abs` | `0.0` | Skip trading when `ask1 − bid1` exceeds this absolute spread (0 = off) |
+| `max_spread_pct` | `0.0` | Skip trading when spread exceeds `mid × pct` (0 = off; combined with abs by max) |
 | `disabled_rules` | `[]` | Disable specific rules, e.g. `"R3"` or `"R3,R7"` |
 | `depth_cap` | `true` | Cap order quantity by book volume and available limits |
 | `allow_refill` | `true` | Allow same-slot, same-direction batch top-ups within a session |
 | `open_cooldown_sec` | `120` | No signals during the first N seconds after open |
 | `order_gap_sec` | `10` | Minimum gap between two submitted intents |
-| `strong_buy_amount` | `30.0` | R1 strong-buy cap (MWh) |
+| `strong_buy_amount` | `30.0` | R1 fixed strong-buy size per slot (MWh; allows overbuy; shared T1/T2 cap per target day) |
 
 Example override:
 
@@ -306,6 +324,7 @@ Each `run` writes the following files under `--out-dir`:
 | `sessions.csv` | Per-session metrics for tested sessions |
 | `trades.csv` | Trade details including `edge_vs_da` and `edge_vs_actual_da` |
 | `rules.csv` / `monthly.csv` / `rules_monthly.csv` / `directions_monthly.csv` | Aggregated breakdown tables |
+| `daily.csv` / `equity_curve.csv` / `equity_curve.svg` | Per-target-day stability, cumulative equity/drawdown and SVG curve |
 
 Metric definitions:
 - `edge_vs_da` = edge versus `da_pred24` (buy: `(da_pred − exec_px) × amount`;
@@ -316,6 +335,23 @@ Metric definitions:
   of trades with an actual price.
 - Quantities are rounded down to `0.1 MWh`; fills assume immediate execution at
   the opposite best quote (`ask1` for buys, `bid1` for sells).
+- Daily metrics aggregate by `target_date` (T1/T2 merged). `edge_vs_actual` is
+  the daily P&L series for Sharpe/Sortino (rf=0, 252-day annualization), max
+  drawdown and drawdown dates; no initial capital is assumed.
+- V1 rule notes: R1 is fixed 30 MWh (overbuy allowed; same-target T1/T2 share the
+  per-slot 30 MWh cap); R5 reverse-spread uses executable edges (`bid1` for sell
+  decisions, `ask1` for buy decisions); R7/R8 thresholds are aligned (20/10/5).
+
+## 📋 Changelog (v0.2.0)
+
+- Synced V1 rules with the latest internal reference engine: R1 fixed 30 MWh
+  with T1/T2 shared per-slot cap, R5 executable-edge fix, R7/R8 aligned tiers,
+  optional `skip_trade_hours` / `max_spread_abs` / `max_spread_pct` protections.
+- Added daily stability & equity-curve metrics/artifacts (`daily.csv`,
+  `equity_curve.csv`, `equity_curve.svg`) and Markdown report section.
+- Added `ebbt show` terminal report (Braille equity curve, drawdown, recent/worst
+  days) and `ebbt chart` single-day Plotly HTML visualization.
+- C++ core bumped to v10015 (V1 only; V2/V3 research engines stay internal).
 
 ## ☁️ Remote common-data mode (optional)
 
@@ -390,6 +426,8 @@ src/ebbt/
   strategies/                   StrategyAdapter / EventStrategy / V1 adapter
   runner.py                     RunConfig / run_backtest / artifact orchestration
   metrics.py / report.py        Metric aggregation / report + manifest writer
+  terminal.py                   Terminal stability & Braille equity view (`show`)
+  visualize.py                  Single-day Plotly HTML chart (`chart`, optional [viz])
   cli.py / credentials.py       `ebbt` CLI and local credential storage
 tests/                          pytest suite (synthetic data only)
 .github/workflows/ci.yml        Python 3.10–3.12 pytest + native build + wheel

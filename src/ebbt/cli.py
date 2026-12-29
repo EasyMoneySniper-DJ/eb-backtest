@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ebbt 命令行：run / validate / compare / strategies / build-native。"""
+"""ebbt 命令行：run / validate / compare / show / chart / strategies / build-native。"""
 from __future__ import annotations
 
 import argparse
@@ -111,6 +111,17 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("logout", help="清除本地保存的登录凭据")
     sub.add_parser("whoami", help="查看当前登录公司/Token 信息")
     sub.add_parser("strategies", help="列出已注册策略")
+    ap_show = sub.add_parser("show", help="终端展示回测日稳定性与累计收益曲线")
+    ap_show.add_argument("--dir", required=True, help="回测输出目录")
+    ap_show.add_argument("--width", type=int, default=78, help="曲线宽度（字符列）")
+    ap_show.add_argument("--height", type=int, default=15, help="曲线高度（字符行）")
+    ap_show.add_argument("--recent", type=int, default=8, help="最近 N 个标的日明细")
+
+    ap_chart = sub.add_parser("chart", help="生成单标的日逐时点价格趋势+买卖点 HTML")
+    _add_filter_args(ap_chart)
+    ap_chart.add_argument("--dir", required=True, help="回测输出目录")
+    ap_chart.add_argument("--target-date", required=True, help="标的日 YYYY-MM-DD")
+    ap_chart.add_argument("--out", default="", help="输出 HTML 路径（默认 <run>/chart_<target>.html）")
     ap_nat = sub.add_parser("build-native", help="编译 C++ 原生内核（可选）")
     ap_nat.add_argument("--force", action="store_true")
 
@@ -172,6 +183,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "compare":
         comp = compare_runs(args.a, args.b, args.out or None)
         print(json.dumps(comp, ensure_ascii=False, indent=2) if args.json else comparison_markdown(comp))
+        return 0
+    if args.cmd == "show":
+        from ebbt.terminal import render_report
+        try:
+            print(render_report(args.dir, cols=args.width, rows_h=args.height, recent=args.recent))
+        except Exception as exc:  # noqa: BLE001
+            print(f"读取失败：{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if args.cmd == "chart":
+        from ebbt.visualize import make_chart
+        try:
+            provider = None
+            if args.data_dir or args.private_data or args.server or args.token:
+                provider = _build_provider(args, need_private=bool(args.private_data or args.server or args.token))
+            out = make_chart(args.dir, args.target_date, out_html=args.out or None,
+                             provider=provider, data_dir=args.data_dir or None)
+            print(str(out))
+        except Exception as exc:  # noqa: BLE001
+            print(f"生成图表失败：{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
         return 0
     if args.cmd == "run":
         try:

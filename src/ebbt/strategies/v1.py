@@ -27,6 +27,9 @@ class V1StrategyAdapter(StrategyAdapter):
             "r7_bid_discount": 0.0,
             "neutral_skip_hours": "10-15",
             "r5_skip_hours": "10-15",
+            "skip_trade_hours": "none",
+            "max_spread_abs": 0.0,
+            "max_spread_pct": 0.0,
             "disabled_rules": [],
             "depth_cap": True,
             "allow_refill": True,
@@ -38,16 +41,20 @@ class V1StrategyAdapter(StrategyAdapter):
 
     def _validate_params(self, params: dict[str, Any]) -> dict[str, Any]:
         out = dict(params)
-        for key in ("r5_threshold", "r7_bid_discount", "strong_buy_amount"):
+        for key in ("r5_threshold", "r7_bid_discount", "strong_buy_amount",
+                    "max_spread_abs", "max_spread_pct"):
             out[key] = float(out[key])
         for key in ("open_cooldown_sec", "order_gap_sec"):
             out[key] = int(float(out[key]))
         if out["r5_threshold"] < 0 or out["r7_bid_discount"] < 0:
             raise ValueError("r5_threshold / r7_bid_discount 不能为负")
+        if out["max_spread_abs"] < 0 or out["max_spread_pct"] < 0:
+            raise ValueError("max_spread_abs / max_spread_pct 不能为负")
         out["depth_cap"] = as_bool(out["depth_cap"])
         out["allow_refill"] = as_bool(out["allow_refill"])
         out["neutral_skip_hours"] = parse_hour_set(out["neutral_skip_hours"])
         out["r5_skip_hours"] = parse_hour_set(out["r5_skip_hours"])
+        out["skip_trade_hours"] = parse_hour_set(out["skip_trade_hours"], default="none")
         raw_disabled = out.get("disabled_rules") or []
         if isinstance(raw_disabled, str):
             raw_disabled = [x for x in raw_disabled.replace("，", ",").split(",") if x.strip()]

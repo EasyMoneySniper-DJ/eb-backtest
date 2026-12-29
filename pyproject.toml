@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "eb-backtest"
-version = "0.1.0"
+version = "0.2.0"
 description = "Lightweight event-driven energy-block backtesting framework (C++ accelerated optional)"
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -14,7 +14,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "pandas>=1.5", "plotly>=5.0"]
+viz = ["pandas>=1.5", "plotly>=5.0"]
 
 [project.scripts]
 ebbt = "ebbt.cli:main"

@@ -69,6 +69,8 @@ class SessionBundle:
     signals24: list[str] = field(default_factory=lambda: [""] * 24)
     hints24: list[str] = field(default_factory=lambda: [""] * 24)
     prior_role_vol: dict[str, float] = field(default_factory=lambda: {"1": 0.0, "2": 0.0})
+    # 同一标的日此前场次各时点 R1 累计买入量（MWh）；T1+T2 合计固定 30MWh 封顶
+    prior_r1_used: dict[int, float] = field(default_factory=dict)
     ticks: TickSeries = field(default_factory=TickSeries)
     meta: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)

@@ -3,8 +3,11 @@
 
 与实盘 V1 规则 R1–R8 同口径：
   - 强买/弱买/强卖/弱卖/反向/中性仓位调节
-  - R5 阈值 r5_threshold（默认 5）、R7 额外要求买1低于预测幅度 r7_bid_discount（默认 0）
+  - R1 强买固定 30MWh（允许超买；同标的日同时点 T1/T2 共享 30MWh 累计额度）
+  - R5 反向价差按可成交边判定（买入看卖一、卖出看买一），阈值 r5_threshold（默认 5）
+  - R7/R8 分档与 R7 额外折价要求 r7_bid_discount（默认 0）
   - 中性买卖 R7/R8 与反向 R5 可按小时集合跳过（默认 10–15 点，即 time_code 10..15）
+  - 可选 skip_trade_hours 全规则屏蔽、max_spread_abs/max_spread_pct 价差保护
   - 分批补单 allow_refill、盘口量/额度约束 depth_cap
 """
 from __future__ import annotations
@@ -18,7 +21,7 @@ import numpy as np
 
 from ebbt.engine import session_window_meta
 from ebbt.models import SessionBundle
-from ebbt.utils import BJT, EPS, floor1
+from ebbt.utils import BJT, EPS, floor1, parse_hour_set
 
 
 @dataclass
@@ -45,6 +48,7 @@ class SessionArrays:
     neutral_skip: np.ndarray
     r5_skip: np.ndarray
     prior_role_vol: np.ndarray
+    prior_r1_used: np.ndarray
 
 
 def build_session_arrays(bundle: SessionBundle, params: dict[str, Any]) -> SessionArrays:
@@ -77,6 +81,11 @@ def build_session_arrays(bundle: SessionBundle, params: dict[str, Any]) -> Sessi
         float((bundle.prior_role_vol or {}).get("1") or 0.0),
         float((bundle.prior_role_vol or {}).get("2") or 0.0),
     ], dtype=np.float64)
+    prior_r1_raw = getattr(bundle, "prior_r1_used", None) or {}
+    prior_r1_used = np.array([
+        float(prior_r1_raw.get(i, prior_r1_raw.get(str(i), 0.0)) or 0.0)
+        for i in range(24)
+    ], dtype=np.float64)
     return SessionArrays(
         n_events=ticks.n_events,
         ev_ts=np.ascontiguousarray(ticks.ts, dtype=np.float64),
@@ -99,7 +108,17 @@ def build_session_arrays(bundle: SessionBundle, params: dict[str, Any]) -> Sessi
         neutral_skip=neutral_skip,
         r5_skip=r5_skip,
         prior_role_vol=prior_role,
+        prior_r1_used=prior_r1_used,
     )
+
+
+def hour_mask_param(raw:
+    Any) -> int:
+    mask = 0
+    for h in parse_hour_set(raw, default="none"):
+        if 1 <= int(h) <= 24:
+            mask |= 1 << (int(h) - 1)
+    return mask
 
 
 def session_meta(bundle: SessionBundle, arr: SessionArrays, params: dict[str, Any]) -> dict[str, Any]:
@@ -114,7 +133,7 @@ def _reason_for(rule: int, action: int, advice: int, da: float, ask: float, bid:
     r5_threshold = float(params.get("r5_threshold", 5.0))
     disc = float(params.get("r7_bid_discount", 0.0))
     if rule == 1:
-        return f"V1-R1 建议买且折价 {abs(ask - da):.2f} >=20，买入30MWh（不超过满仓）"
+        return f"V1-R1 建议买且折价 {abs(ask - da):.2f} >=20，固定买入30MWh（允许超买）"
     if rule == 2:
         return f"V1-R2 建议买且折价 {abs(ask - da):.2f} 5-20，买入至120%仓位"
     if rule == 3:
@@ -123,16 +142,16 @@ def _reason_for(rule: int, action: int, advice: int, da: float, ask: float, bid:
         return f"V1-R4 建议卖且溢价 {bid - da:.2f} 5-20，卖出至40%仓位"
     if rule == 5:
         if action == 2:
-            return f"V1-R5 建议买但盘面贵 {ask - da:.2f} >={r5_threshold:g}，卖出至50%仓位"
-        return f"V1-R5 建议卖但盘面便宜 {abs(bid - da):.2f} >={r5_threshold:g}，买入至80%仓位"
+            return f"V1-R5 建议买但盘面贵 {bid - da:.2f} >={r5_threshold:g}，卖出至50%仓位"
+        return f"V1-R5 建议卖但盘面便宜 {abs(ask - da):.2f} >={r5_threshold:g}，买入至80%仓位"
     if rule == 7:
         cheap = da - ask
-        ratio = 1.1 if cheap >= 15.0 - EPS else (0.9 if cheap >= 5.0 - EPS else 0.7)
+        ratio = 1.2 if cheap >= 20.0 - EPS else (0.9 if cheap >= 10.0 - EPS else 0.7)
         extra = f"，且买1低于预测≥{disc:g}" if disc > 0 else ""
         return f"V1-R7 中性且盘面便宜 {cheap:.2f}{extra}，买入至{int(ratio * 100)}%仓位"
     if rule == 8:
         expensive = bid - da
-        ratio = 0.25 if expensive >= 15.0 - EPS else (0.4 if expensive >= 5.0 - EPS else 0.6)
+        ratio = 0.25 if expensive >= 20.0 - EPS else (0.4 if expensive >= 10.0 - EPS else 0.6)
         return f"V1-R8 中性且盘面偏贵 {expensive:.2f}，卖出至{int(ratio * 100)}%仓位"
     return f"V1-R{rule}"
 
@@ -218,6 +237,7 @@ def run_v1_session_py(bundle: SessionBundle, params: dict[str, Any],
     positions = [float(x) for x in arr.prior24]
     slot_dir = [0] * 24
     slot_traded = [False] * 24
+    slot_r1_used = [float(x) for x in arr.prior_r1_used]
     current_used = [0.0, 0.0]
     prior = [float(arr.prior_role_vol[0]), float(arr.prior_role_vol[1])]
     prior_dirs = [prior[0] > EPS, prior[1] > EPS]
@@ -227,6 +247,9 @@ def run_v1_session_py(bundle: SessionBundle, params: dict[str, Any],
     r5_threshold = float(params.get("r5_threshold", 5.0))
     r7_disc = float(params.get("r7_bid_discount", 0.0))
     strong_buy = float(params.get("strong_buy_amount", 30.0))
+    max_spread_abs = float(params.get("max_spread_abs", 0.0) or 0.0)
+    max_spread_pct = float(params.get("max_spread_pct", 0.0) or 0.0)
+    skip_hours = parse_hour_set(params.get("skip_trade_hours"), default="none")
     depth_cap = bool(params.get("depth_cap", True))
     allow_refill = bool(params.get("allow_refill", True))
     disabled = [bool(arr.disabled_rules[i]) for i in range(9)]
@@ -257,6 +280,8 @@ def run_v1_session_py(bundle: SessionBundle, params: dict[str, Any],
         for s in range(24):
             if not has[s]:
                 continue
+            if skip_hours and (s + 1) in skip_hours:
+                continue
             if not allow_refill and slot_traded[s]:
                 continue
             load = float(arr.load24[s])
@@ -265,6 +290,12 @@ def run_v1_session_py(bundle: SessionBundle, params: dict[str, Any],
                 continue
             ask1 = snap_ask[s]; bid1 = snap_bid[s]
             if not (ask1 > 0 and bid1 > 0):
+                continue
+            mid = 0.5 * (ask1 + bid1)
+            spread_limit = max_spread_abs
+            if max_spread_pct > 0:
+                spread_limit = max(spread_limit, mid * max_spread_pct)
+            if spread_limit > 0 and (ask1 - bid1) > spread_limit + EPS:
                 continue
             if snap_bid_eff[s] <= 0:
                 continue
@@ -276,21 +307,23 @@ def run_v1_session_py(bundle: SessionBundle, params: dict[str, Any],
             action = 0; rule = 0; raw = 0.0; price = 0.0
             if adv == 1:
                 spread = ask1 - da
-                if spread >= r5_threshold - EPS and not arr.r5_skip[s]:
+                r5_spread = bid1 - da
+                if r5_spread >= r5_threshold - EPS and not arr.r5_skip[s]:
                     target = 0.5 * load
                     if total > target + EPS:
                         action, rule, raw, price = 2, 5, total - target, bid1
                 elif spread <= -20.0 + EPS:
-                    raw = min(strong_buy, max(0.0, load - total))
-                    if raw > 0:
-                        action, rule, price = 1, 1, ask1
+                    r1_rem = max(0.0, strong_buy - slot_r1_used[s])
+                    if r1_rem > EPS:
+                        action, rule, raw, price = 1, 1, r1_rem, ask1
                 elif spread <= -5.0 + EPS:
                     target = 1.2 * load
                     if total < target - EPS:
                         action, rule, raw, price = 1, 2, target - total, ask1
             elif adv == 2:
                 spread = bid1 - da
-                if spread <= -r5_threshold + EPS and not arr.r5_skip[s]:
+                r5_spread = ask1 - da
+                if r5_spread <= -r5_threshold + EPS and not arr.r5_skip[s]:
                     target = 0.8 * load
                     if total < target - EPS:
                         action, rule, raw, price = 1, 5, target - total, ask1
@@ -308,13 +341,14 @@ def run_v1_session_py(bundle: SessionBundle, params: dict[str, Any],
                 cheap = da - ask1
                 expensive = bid1 - da
                 need_disc = max(r7_disc, EPS)
-                if ask1 <= da + EPS and (da - bid1) >= need_disc - EPS:
-                    ratio = 1.1 if cheap >= 15.0 - EPS else (0.9 if cheap >= 5.0 - EPS else 0.7)
+                if (ask1 <= da + EPS and (da - bid1) >= need_disc - EPS
+                        and cheap >= 5.0 - EPS):
+                    ratio = 1.2 if cheap >= 20.0 - EPS else (0.9 if cheap >= 10.0 - EPS else 0.7)
                     target = ratio * load
                     if total < target - EPS:
                         action, rule, raw, price = 1, 7, target - total, ask1
-                elif bid1 >= da - EPS and ask1 > da + EPS:
-                    ratio = 0.25 if expensive >= 15.0 - EPS else (0.4 if expensive >= 5.0 - EPS else 0.6)
+                elif bid1 >= da - EPS and ask1 > da + EPS and expensive >= 5.0 - EPS:
+                    ratio = 0.25 if expensive >= 20.0 - EPS else (0.4 if expensive >= 10.0 - EPS else 0.6)
                     target = ratio * load
                     if total > target + EPS:
                         action, rule, raw, price = 2, 8, total - target, bid1
@@ -362,6 +396,8 @@ def run_v1_session_py(bundle: SessionBundle, params: dict[str, Any],
                 edge_act = ((actual - px) * amount if action == 1
                             else (px - actual) * amount)
             current_used[role - 1] += amount
+            if rule == 1 and action == 1:
+                slot_r1_used[s] += amount
             slot_dir[s] = role
             slot_traded[s] = True
             last_order_ts = ts_ev

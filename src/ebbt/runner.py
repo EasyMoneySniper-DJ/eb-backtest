@@ -108,7 +108,8 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
         row["tested"] = False
         universe_rows.append(row)
     row_by_key = {(r["org_date"], r["target_date"]): r for r in universe_rows}
-    usable = [v for v in validations if v.status == "usable"]
+    usable = sorted([v for v in validations if v.status == "usable"],
+                    key=lambda v: (v.key.target_date, v.key.org_date))
     skipped: list[dict[str, str]] = [
         {"org_date": v.key.org_date, "target_date": v.key.target_date,
          "reason": v.skip_reason or "跳过"} for v in validations if v.status != "usable"
@@ -119,6 +120,7 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
         for v in validations if v.skip_reason.startswith("信号存在前视")
     ]
     trades_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    r1_used_by_target: dict[str, dict[int, float]] = {}
     tested_meta: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -126,6 +128,8 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
         key = val.key
         try:
             bundle = provider.load_session(key)
+            # 同一标的日 T1/T2 共享每时点 R1 固定 30MWh 额度
+            bundle.prior_r1_used = dict(r1_used_by_target.get(key.target_date, {}))
             trades = adapter.run_session(bundle, normalized_params) or []
         except Exception as exc:  # noqa: BLE001
             reason = f"场次加载/模拟失败: {type(exc).__name__}: {exc}"
@@ -136,6 +140,17 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
             continue
         norm = [_normalize_trade(t, key, adapter.id, adapter.version) for t in trades]
         norm.sort(key=lambda t: (float(t.get("ts") or 0.0), int(t.get("hour") or 0)))
+        r1_bucket = r1_used_by_target.setdefault(key.target_date, {})
+        for tr in norm:
+            if str(tr.get("rule") or "").upper() != "R1" or str(tr.get("action")) != "buy":
+                continue
+            try:
+                slot_i = int(tr.get("hour", tr.get("time_code")))
+            except (TypeError, ValueError):
+                continue
+            if not (0 <= slot_i < 24):
+                continue
+            r1_bucket[slot_i] = round(r1_bucket.get(slot_i, 0.0) + float(tr.get("amount_mwh") or 0.0), 3)
         trades_by_key[(key.org_date, key.target_date)] = norm
         tested_meta.append({
             "org_date": key.org_date, "target_date": key.target_date, "lag": key.lag,
@@ -155,7 +170,8 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
         "universe_total": len(keys), "usable": len(usable), "tested": len(sessions),
         "skipped": len(skipped), "skip_reason_counts": skip_counts,
         "as_of_policy": "信号 as_of <= 组织日（前视即剔除，fail-closed）",
-        "lookahead_violations": lookahead, "warnings": warnings[:50], "errors": errors[:50],
+        "lookahead_violations": lookahead, "window_warnings": warnings[:50],
+        "warnings": warnings[:50], "errors": errors[:50],
     }
     out_dir = cfg.resolved_out_dir()
     run_id = out_dir.name
@@ -181,6 +197,12 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
         "win_rate_actual": agg["win_rate_actual"], "win_rate_model": agg["win_rate_model"],
         "model_wins": agg["model_wins"], "buy_orders": agg["buy_orders"],
         "sell_orders": agg["sell_orders"], "actual_turnover_mwh": agg["actual_turnover_mwh"],
+        "sharpe_daily": agg.get("sharpe_daily"),
+        "max_drawdown_actual": agg.get("max_drawdown_actual"),
+        "win_day_rate": agg.get("win_day_rate"),
+        "profit_factor": agg.get("profit_factor"),
+        "daily": agg.get("daily"),
+        "stability": agg.get("stability"),
         "overall": agg, "rule_summary": agg["rule_summary"], "monthly": agg["monthly"],
         "rules_monthly": agg["rules_monthly"], "directions_monthly": agg["directions_monthly"],
         "validation": validation,

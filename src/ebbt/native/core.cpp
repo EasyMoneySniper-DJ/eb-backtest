@@ -1,6 +1,7 @@
 // 能量块轻量事件驱动回测内核（C++17，ctypes C ABI）
 // 与 event_engine.py 的纯 Python 参考实现逐字段同口径：
 // 全局时间顺序合并 24 时点 tick → 更新 snapshot → 逐时点 V1 规则判定 → 即时撮合。
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -28,7 +29,7 @@ struct EbbtTrade {
     double edge_vs_actual; // NaN if actual missing
 };
 
-int ebbt_core_version() { return 10001; }
+int ebbt_core_version() { return 10015; }
 int ebbt_trade_size() { return (int)sizeof(EbbtTrade); }
 
 static inline double floor1(double v) {
@@ -51,12 +52,14 @@ int ebbt_run_v1_session(
     const double* load24,
     const double* base24,
     const double* prior24,
+    const double* prior_r1_used,     // 同一标的日此前场次各时点 R1 累计买入量（T1+T2 封顶30）
     const double* da_pred,
     const double* actual_da,
     const int32_t* advice,
     const int32_t* disabled_rules,   // length 9
     const int32_t* neutral_skip,     // length 24
     const int32_t* r5_skip,          // length 24
+    int32_t skip_trade_mask,         // 24 位时段开关（1<<(tc-1)）；全规则屏蔽
     const double* prior_role_vol,    // length 2 [role1, role2]
     double eligible_from_ts,
     double end_ts,
@@ -64,6 +67,8 @@ int ebbt_run_v1_session(
     double r7_bid_discount,
     double strong_buy_amount,
     double order_gap_sec,
+    double max_spread_abs,
+    double max_spread_pct,
     int32_t depth_cap,
     int32_t allow_refill,
     int32_t max_trades,
@@ -79,6 +84,7 @@ int ebbt_run_v1_session(
     double positions[24];
     int32_t slot_dir[24] = {0};
     bool slot_traded[24] = {false};
+    double slot_r1_used[24];
     double current_used[2] = {0, 0};
     double prior[2] = {prior_role_vol[0], prior_role_vol[1]};
     bool prior_has = prior[0] > EPS || prior[1] > EPS;
@@ -88,7 +94,10 @@ int ebbt_run_v1_session(
     double last_order_ts = 0.0;
     int out_n = 0;
 
-    for (int s = 0; s < 24; ++s) positions[s] = prior24[s];
+    for (int s = 0; s < 24; ++s) {
+        positions[s] = prior24[s];
+        slot_r1_used[s] = prior_r1_used[s];
+    }
     if (n_events <= 0) return 0;
 
     for (int ev = 0; ev < n_events; ++ev) {
@@ -113,6 +122,7 @@ int ebbt_run_v1_session(
         bool filled_this_event = false;
         for (int tc = 0; tc < 24 && !filled_this_event; ++tc) {
             if (!has[tc]) continue;
+            if (skip_trade_mask & (1 << tc)) continue;
             if (!allow_refill && slot_traded[tc]) continue;
             double load = load24[tc];
             double base = base24[tc];
@@ -120,6 +130,13 @@ int ebbt_run_v1_session(
             double ask1 = snap_ask[tc];
             double bid1 = snap_bid[tc];
             if (!(ask1 > 0.0 && bid1 > 0.0)) continue;
+            double mid = 0.5 * (ask1 + bid1);
+            double spread_limit = max_spread_abs;
+            if (max_spread_pct > 0.0) {
+                double pct_limit = mid * max_spread_pct;
+                if (pct_limit > spread_limit) spread_limit = pct_limit;
+            }
+            if (spread_limit > 0.0 && (ask1 - bid1) > spread_limit + EPS) continue;
             if (snap_bid_eff[tc] <= 0.0) continue;
             double da = da_pred[tc];
             if (std::isnan(da)) continue;
@@ -132,18 +149,17 @@ int ebbt_run_v1_session(
 
             if (adv == 1) {
                 double spread = ask1 - da;
-                if (spread >= r5_threshold - EPS && !r5_skip[tc]) {
+                double r5_spread = bid1 - da;
+                if (r5_spread >= r5_threshold - EPS && !r5_skip[tc]) {
                     double target = 0.5 * load;
                     if (total > target + EPS) {
                         action = 2; rule = 5; raw = total - target; price = bid1;
                     }
                 } else if (spread <= -20.0 + EPS) {
-                    raw = strong_buy_amount;
-                    double room = load - total;
-                    if (room < 0.0) room = 0.0;
-                    if (raw > room) raw = room;
-                    if (raw > 0.0) {
-                        action = 1; rule = 1; price = ask1;
+                    double r1_rem = strong_buy_amount - slot_r1_used[tc];
+                    if (r1_rem < 0.0) r1_rem = 0.0;
+                    if (r1_rem > EPS) {
+                        action = 1; rule = 1; raw = r1_rem; price = ask1;
                     }
                 } else if (spread <= -5.0 + EPS) {
                     double target = 1.2 * load;
@@ -153,7 +169,8 @@ int ebbt_run_v1_session(
                 }
             } else if (adv == 2) {
                 double spread = bid1 - da;
-                if (spread <= -r5_threshold + EPS && !r5_skip[tc]) {
+                double r5_spread = ask1 - da;
+                if (r5_spread <= -r5_threshold + EPS && !r5_skip[tc]) {
                     double target = 0.8 * load;
                     if (total < target - EPS) {
                         action = 1; rule = 5; raw = target - total; price = ask1;
@@ -174,18 +191,19 @@ int ebbt_run_v1_session(
                 double cheap = da - ask1;
                 double expensive = bid1 - da;
                 double need_disc = r7_bid_discount > EPS ? r7_bid_discount : EPS;
-                if (ask1 <= da + EPS && (da - bid1) >= need_disc - EPS) {
+                if (ask1 <= da + EPS && (da - bid1) >= need_disc - EPS
+                        && cheap >= 5.0 - EPS) {
                     double ratio = 0.7;
-                    if (cheap >= 15.0 - EPS) ratio = 1.1;
-                    else if (cheap >= 5.0 - EPS) ratio = 0.9;
+                    if (cheap >= 20.0 - EPS) ratio = 1.2;
+                    else if (cheap >= 10.0 - EPS) ratio = 0.9;
                     double target = ratio * load;
                     if (total < target - EPS) {
                         action = 1; rule = 7; raw = target - total; price = ask1;
                     }
-                } else if (bid1 >= da - EPS && ask1 > da + EPS) {
+                } else if (bid1 >= da - EPS && ask1 > da + EPS && expensive >= 5.0 - EPS) {
                     double ratio = 0.6;
-                    if (expensive >= 15.0 - EPS) ratio = 0.25;
-                    else if (expensive >= 5.0 - EPS) ratio = 0.4;
+                    if (expensive >= 20.0 - EPS) ratio = 0.25;
+                    else if (expensive >= 10.0 - EPS) ratio = 0.4;
                     double target = ratio * load;
                     if (total > target + EPS) {
                         action = 2; rule = 8; raw = total - target; price = bid1;
@@ -236,6 +254,7 @@ int ebbt_run_v1_session(
             double edge_act = std::isnan(actual) ? std::numeric_limits<double>::quiet_NaN()
                                : (action == 1 ? (actual - px) * amount : (px - actual) * amount);
             current_used[role - 1] += amount;
+            if (rule == 1 && action == 1) slot_r1_used[tc] += amount;
             slot_dir[tc] = role;
             slot_traded[tc] = true;
             last_order_ts = ts_ev;

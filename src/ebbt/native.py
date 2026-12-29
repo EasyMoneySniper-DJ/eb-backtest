@@ -78,14 +78,31 @@ def _configure(lib: ctypes.CDLL) -> None:
     trade_ptr = ctypes.POINTER(EbbtTrade)
     lib.ebbt_run_v1_session.restype = ctypes.c_int32
     lib.ebbt_run_v1_session.argtypes = [
-        ctypes.c_int32, dptr, iptr,
-        dptr, dptr, dptr, dptr,
-        dptr, dptr, dptr, iptr,
-        dptr, dptr, dptr, dptr, dptr,
-        iptr, iptr, iptr, iptr, dptr,
-        ctypes.c_double, ctypes.c_double,
-        ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double,
-        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, trade_ptr,
+        ctypes.c_int32,               # n_events
+        dptr,                         # ts
+        iptr,                         # slot
+        dptr, dptr, dptr, dptr,       # ask, bid, ask_vol, bid_vol
+        dptr, dptr, dptr,             # buy_limit, sell_limit, bid_eff
+        iptr,                         # trade_role
+        dptr, dptr, dptr, dptr, dptr, dptr,  # load/base/prior/prior_r1/da/actual
+        iptr,                         # advice
+        iptr,                         # disabled_rules
+        iptr,                         # neutral_skip
+        iptr,                         # r5_skip
+        ctypes.c_int32,               # skip_trade_mask
+        dptr,                         # prior_role_vol
+        ctypes.c_double,              # eligible_from_ts
+        ctypes.c_double,              # end_ts
+        ctypes.c_double,              # r5_threshold
+        ctypes.c_double,              # r7_bid_discount
+        ctypes.c_double,              # strong_buy_amount
+        ctypes.c_double,              # order_gap_sec
+        ctypes.c_double,              # max_spread_abs
+        ctypes.c_double,              # max_spread_pct
+        ctypes.c_int32,               # depth_cap
+        ctypes.c_int32,               # allow_refill
+        ctypes.c_int32,               # max_trades
+        trade_ptr,                    # out_trades
     ]
 
 
@@ -175,14 +192,18 @@ def run_v1_session(bundle: SessionBundle, params: dict[str, Any], *,
         _c_d(arr.ev_buy_limit), _c_d(arr.ev_sell_limit),
         _c_d(arr.ev_bid_eff), _c_i(arr.ev_trade_role),
         _c_d(arr.load24), _c_d(arr.base24), _c_d(arr.prior24),
-        _c_d(arr.da_pred), _c_d(arr.actual_da),
+        _c_d(arr.prior_r1_used), _c_d(arr.da_pred), _c_d(arr.actual_da),
         _c_i(arr.advice), _c_i(arr.disabled_rules),
-        _c_i(arr.neutral_skip), _c_i(arr.r5_skip), _c_d(arr.prior_role_vol),
+        _c_i(arr.neutral_skip), _c_i(arr.r5_skip),
+        ctypes.c_int32(v1e.hour_mask_param(params.get("skip_trade_hours"))),
+        _c_d(arr.prior_role_vol),
         float(meta["eligible_from_ts"]), float(meta["end_ts"]),
         float(params.get("r5_threshold", 5.0)),
         float(params.get("r7_bid_discount", 0.0)),
         float(params.get("strong_buy_amount", 30.0)),
         float(params.get("order_gap_sec", 10)),
+        float(params.get("max_spread_abs", 0.0) or 0.0),
+        float(params.get("max_spread_pct", 0.0) or 0.0),
         1 if params.get("depth_cap", True) else 0,
         1 if params.get("allow_refill", True) else 0,
         int(max_trades), ctypes.cast(out, ctypes.POINTER(EbbtTrade)),

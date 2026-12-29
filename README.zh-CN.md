@@ -31,8 +31,14 @@
 - **无泄漏纪律** — 校验阶段 fail-closed：若信号 `as_of` 晚于组织日 `org_date`，
   该场次会被剔除并记录原因。
 - **标准化产物** — `summary.json`、`run_manifest.json`（请求/生效参数、校验摘要、
-  产物 SHA-256、复现命令）、`report.md` 与 CSV 明细。
-- **A/B 对比** — `ebbt compare --a runA --b runB` 输出总体/分规则/分月差异。
+  产物 SHA-256、复现命令）、`report.md`、CSV 明细，以及日稳定性/权益产物
+  （`daily.csv` / `equity_curve.csv` / `equity_curve.svg`）。
+- **日稳定性分析** — 按标的日聚合（同标的日 T1/T2 合并）：年化 Sharpe/Sortino、
+  最大回撤及区间、盈利日占比、Profit Factor、连盈/连亏、累计权益曲线。
+- **终端与图形展示** — `ebbt show` 在终端输出稳定性指标、Braille 累计收益曲线
+  与最近/最差日明细；`ebbt chart` 输出自包含的单标的日 24 时点价格+买卖点 HTML。
+- **A/B 对比** — `ebbt compare --a runA --b runB` 输出总体/分规则/分月差异，
+  并对比日稳定性摘要指标。
 - **可选 C++17 原生内核** — 加速内置 V1 事件循环；首次使用自动编译，也可
   `ebbt build-native` 预编译。
 - **可选远端公共数据模式** — 只读 API Token 访问共享交易日历/tick/预测数据；
@@ -80,6 +86,12 @@ ebbt validate --data-dir demo_data
 
 # 运行内置 V1 参考策略
 ebbt run --data-dir demo_data --strategy v1 --out-dir runs/v1_default
+
+# 终端查看日稳定性与累计收益曲线
+ebbt show --dir runs/v1_default
+
+# 生成单标的日 24 时点价格与买卖点 HTML（需安装 [viz] 可选依赖）
+ebbt chart --dir runs/v1_default --target-date 2026-12-24 --data-dir demo_data
 
 # 覆盖参数运行实验并做 A/B 对比
 ebbt run --data-dir demo_data --strategy v1 \
@@ -227,6 +239,8 @@ tick 兼容别名：`sale_price1/salePrice1→ask1`、`buy_price1/buyPrice1→bi
 ```bash
 ebbt validate --data-dir ./demo_data
 ebbt run --data-dir ./demo_data --strategy v1 --out-dir runs/v1_default
+ebbt show --dir runs/v1_default
+ebbt chart --dir runs/v1_default --target-date 2026-12-24 --data-dir ./demo_data
 ebbt strategies
 ebbt compare --a runs/v1_default --b runs/v1_r5_10
 ebbt build-native
@@ -255,12 +269,15 @@ ebbt logout
 | `r7_bid_discount` | `0.0` | R7 额外要求买1低于预测的最小幅度 |
 | `neutral_skip_hours` | `"10-15"` | 中性买卖 R7/R8 不生效时段 |
 | `r5_skip_hours` | `"10-15"` | 反向 R5 不生效时段 |
+| `skip_trade_hours` | `"none"` | 全部规则屏蔽时段（可选全局黑名单） |
+| `max_spread_abs` | `0.0` | 盘口价差 `ask1 − bid1` 超过该绝对值时跳过交易（0=关闭） |
+| `max_spread_pct` | `0.0` | 价差超过 `mid × pct` 时跳过（0=关闭；与绝对值取较大者） |
 | `disabled_rules` | `[]` | 关闭指定规则，如 `"R3"` / `"R3,R7"` |
 | `depth_cap` | `true` | 是否按盘口量/额度限制单笔量 |
 | `allow_refill` | `true` | 同场同时点同方向是否允许分批补单 |
 | `open_cooldown_sec` | `120` | 开盘冷却秒数 |
 | `order_gap_sec` | `10` | 两次申报最小间隔秒数 |
-| `strong_buy_amount` | `30.0` | R1 单笔强买上限（MWh） |
+| `strong_buy_amount` | `30.0` | R1 单时点固定强买量（MWh；允许超买；同一标的日 T1/T2 共享 30MWh 封顶） |
 
 参数覆盖示例：
 
@@ -285,6 +302,7 @@ ebbt run --data-dir ./demo_data --strategy v1 \
 | `sessions.csv` | 实际测试场次的逐场指标 |
 | `trades.csv` | 成交明细（含 `edge_vs_da` / `edge_vs_actual_da`） |
 | `rules.csv` / `monthly.csv` / `rules_monthly.csv` / `directions_monthly.csv` | 聚合明细表 |
+| `daily.csv` / `equity_curve.csv` / `equity_curve.svg` | 按标的日的稳定性指标、累计权益/回撤与 SVG 曲线 |
 
 指标口径：
 - `edge_vs_da` = 相对 `da_pred24` 的价差收益（买入 `(da_pred − 成交价) × 量`；
@@ -292,6 +310,22 @@ ebbt run --data-dir ./demo_data --strategy v1 \
 - `edge_vs_actual_da` 使用 `actual_da24`，缺失实际价的场次不计入实际对账指标。
 - 实际胜率 = `edge_vs_actual_da > 0` 的笔数 ÷ 有实际价的笔数。
 - 数量按 `0.1 MWh` 向下取整；即时按对手价成交（买入摘卖1、卖出摘买1）。
+- 日度指标按 `target_date` 聚合（T1/T2 合并）。日收益取 `edge_vs_actual` 序列，
+  Sharpe/Sortino 采用无风险利率 0、252 交易日年化，并计算最大回撤及区间；
+  回测不假设初始资金规模。
+- V1 规则要点：R1 固定买入 30 MWh（允许超买；同一标的日 T1/T2 共享每时点 30MWh 封顶）；
+  R5 反向价差使用可成交边（买入看卖一、卖出看买一）；R7/R8 阈值对齐为 20/10/5 分档。
+
+## 📋 版本更新（v0.2.0）
+
+- V1 规则同步最新内部参考内核：R1 固定 30MWh 且同标的日 T1/T2 共享每时点额度；
+  R5 可成交边修正；R7/R8 阈值对齐（20/10/5 分档）；新增可选 `skip_trade_hours` /
+  `max_spread_abs` / `max_spread_pct` 保护参数。
+- 新增日稳定性与权益曲线指标/产物（`daily.csv`、`equity_curve.csv`、
+  `equity_curve.svg`）及 Markdown 报告章节。
+- 新增 `ebbt show` 终端报告（Braille 权益曲线、回撤、最近/最差日）与
+  `ebbt chart` 单标的日 Plotly HTML 可视化。
+- C++ 内核版本升至 v10015（仅 V1；内部 V2/V3 研究引擎不随公开库发布）。
 
 ## ☁️ 远端公共数据模式（可选）
 
@@ -363,6 +397,8 @@ src/ebbt/
   strategies/                   StrategyAdapter / EventStrategy / V1 adapter
   runner.py                     RunConfig / run_backtest / 产物编排
   metrics.py / report.py        指标聚合 / 报告与 manifest 写出
+  terminal.py                   终端日稳定性与 Braille 权益曲线（`show`）
+  visualize.py                  单标的日 Plotly HTML 图（`chart`，可选 [viz]）
   cli.py / credentials.py       `ebbt` 命令行与本地凭据存储
 tests/                          pytest 测试（仅合成数据）
 .github/workflows/ci.yml        Python 3.10–3.12 pytest + 原生编译 + wheel 构建

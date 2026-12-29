@@ -204,6 +204,16 @@ class LocalJSONProvider:
             }
         except AttributeError:
             prior_role = {"1": 0.0, "2": 0.0}
+        prior_r1_raw = doc.get("prior_r1_used") or meta.get("prior_r1_used") or {}
+        prior_r1: dict[int, float] = {}
+        if isinstance(prior_r1_raw, dict):
+            for k, v in prior_r1_raw.items():
+                try:
+                    slot_i = int(k)
+                    if 0 <= slot_i < 24:
+                        prior_r1[slot_i] = float(v or 0.0)
+                except (TypeError, ValueError):
+                    continue
         return SessionBundle(
             key=key,
             session_start=str(doc.get("session_start") or meta.get("session_start") or "").strip(),
@@ -217,6 +227,7 @@ class LocalJSONProvider:
             signals24=_to_str24(doc.get("signals24")),
             hints24=_to_str24(doc.get("hints24")),
             prior_role_vol=prior_role,
+            prior_r1_used=prior_r1,
             ticks=ticks,
             meta={**meta, "source_file": str(self._files.get(key, ""))},
         )

@@ -72,6 +72,19 @@ UNIVERSE_COLUMNS = [
     "has_actual_da", "boundary_as_of", "timesfm_as_of", "window_start", "window_end",
 ]
 
+DAILY_COLUMNS = [
+    "target_date", "month", "sessions", "orders", "buy_orders", "sell_orders",
+    "turnover_mwh", "edge_vs_da", "edge_vs_actual", "edge_vs_actual_per_mwh",
+    "actual_orders", "actual_wins", "win_rate_actual",
+    "cumulative_edge_vs_da", "cumulative_edge_vs_actual", "peak_edge_vs_actual",
+    "drawdown_actual", "drawdown_pct",
+]
+
+EQUITY_COLUMNS = [
+    "target_date", "edge_vs_actual", "cumulative_edge_vs_actual",
+    "edge_vs_da", "cumulative_edge_vs_da", "drawdown_actual", "drawdown_pct",
+]
+
 
 def _now_iso() -> str:
     return datetime.now(BJT).isoformat(timespec="seconds")
@@ -127,6 +140,74 @@ def _table(headers: list[str], rows: list[list[Any]]) -> list[str]:
     return out
 
 
+
+def _write_equity_svg(path: Path, daily: list[dict[str, Any]]) -> None:
+    """生成不依赖第三方库的累计收益 SVG（实际日前 Edge vs 模型 Edge）。"""
+    rows = [r for r in (daily or []) if r.get("target_date")]
+    width, height = 960, 420
+    left, right, top, bottom = 78, 24, 36, 52
+    plot_w = width - left - right
+    plot_h = height - top - bottom
+    if not rows:
+        path.write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">'
+            '<text x="24" y="40" font-family="sans-serif" font-size="16">暂无日度权益数据</text></svg>',
+            encoding="utf-8",
+        )
+        return
+    vals_a = [float(r.get("cumulative_edge_vs_actual") or 0.0) for r in rows]
+    vals_m = [float(r.get("cumulative_edge_vs_da") or 0.0) for r in rows]
+    allv = vals_a + vals_m + [0.0]
+    lo, hi = min(allv), max(allv)
+    if hi - lo < 1e-9:
+        hi = lo + 1.0
+    pad = (hi - lo) * 0.08
+    lo -= pad
+    hi += pad
+    n = len(rows)
+    def px(i: int) -> float:
+        return left + (plot_w * (i / (n - 1) if n > 1 else 0.0))
+    def py(v: float) -> float:
+        return top + (hi - v) / (hi - lo) * plot_h
+    def poly(vals: list[float]) -> str:
+        return " ".join(f"{px(i):.1f},{py(v):.1f}" for i, v in enumerate(vals))
+    lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
+        f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff"/>',
+        f'<text x="{left}" y="24" font-family="sans-serif" font-size="16" fill="#111827">累计 Edge 曲线（按标的日聚合）</text>',
+        f'<line x1="{left}" y1="{top}" x2="{left}" y2="{height - bottom}" stroke="#9ca3af" stroke-width="1"/>',
+        f'<line x1="{left}" y1="{height - bottom}" x2="{width - right}" y2="{height - bottom}" stroke="#9ca3af" stroke-width="1"/>',
+    ]
+    # y ticks
+    for frac in (0.0, 0.5, 1.0):
+        val = lo + (hi - lo) * frac
+        y = py(val)
+        lines.append(f'<line x1="{left}" y1="{y:.1f}" x2="{width - right}" y2="{y:.1f}" stroke="#e5e7eb" stroke-width="1"/>')
+        lines.append(f'<text x="{left - 8}" y="{y + 4:.1f}" text-anchor="end" font-family="sans-serif" font-size="11" fill="#6b7280">{val:,.0f}</text>')
+    # zero line
+    y0 = py(0.0)
+    lines.append(f'<line x1="{left}" y1="{y0:.1f}" x2="{width - right}" y2="{y0:.1f}" stroke="#6b7280" stroke-width="1" stroke-dasharray="4 3"/>')
+    # x ticks (up to 5)
+    tick_idx = sorted({0, n - 1} | {int(round(n * k / 4.0)) for k in range(1, 4) if n > 1})
+    for idx in tick_idx:
+        if 0 <= idx < n:
+            x = px(idx)
+            lines.append(f'<line x1="{x:.1f}" y1="{height - bottom}" x2="{x:.1f}" y2="{height - bottom + 4}" stroke="#9ca3af"/>')
+            label = str(rows[idx].get("target_date") or "")[5:]
+            lines.append(f'<text x="{x:.1f}" y="{height - bottom + 20}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#6b7280">{label}</text>')
+    # lines
+    lines.append(f'<polyline fill="none" stroke="#cbd5e1" stroke-width="2" points="{poly(vals_m)}"/>')
+    lines.append(f'<polyline fill="none" stroke="#2563eb" stroke-width="2.5" points="{poly(vals_a)}"/>')
+    # legend / final summary
+    last_a = vals_a[-1]
+    last_m = vals_m[-1]
+    lines.append(f'<line x1="{width - 300}" y1="{top + 4}" x2="{width - 280}" y2="{top + 4}" stroke="#2563eb" stroke-width="2.5"/>')
+    lines.append(f'<text x="{width - 274}" y="{top + 8}" font-family="sans-serif" font-size="12" fill="#111827">实际日前 Edge 累计 ({last_a:,.0f})</text>')
+    lines.append(f'<line x1="{width - 300}" y1="{top + 22}" x2="{width - 280}" y2="{top + 22}" stroke="#cbd5e1" stroke-width="2"/>')
+    lines.append(f'<text x="{width - 274}" y="{top + 26}" font-family="sans-serif" font-size="12" fill="#6b7280">模型口径 Edge 累计 ({last_m:,.0f})</text>')
+    lines.append('</svg>')
+    path.write_text("\n".join(lines), encoding="utf-8")
+
 def write_run_artifacts(
     out_dir: Path,
     *,
@@ -148,6 +229,12 @@ def write_run_artifacts(
     _write_csv(out_dir / "rules_monthly.csv", summary.get("rules_monthly") or [], RULE_MONTHLY_COLUMNS)
     _write_csv(out_dir / "directions_monthly.csv",
                summary.get("directions_monthly") or [], DIRECTION_MONTHLY_COLUMNS)
+    daily = summary.get("daily") or []
+    _write_csv(out_dir / "daily.csv", daily, DAILY_COLUMNS)
+    # 权益曲线 CSV 仅保留核心列
+    equity_rows = [{k: r.get(k) for k in EQUITY_COLUMNS} for r in daily]
+    _write_csv(out_dir / "equity_curve.csv", equity_rows, EQUITY_COLUMNS)
+    _write_equity_svg(out_dir / "equity_curve.svg", daily)
 
     # ---- summary.json ----
     _write_json(out_dir / "summary.json", summary)
@@ -215,6 +302,43 @@ def write_run_artifacts(
         ["月份", "场次", "笔数", "量MWh", "实际Edge", "实际度电", "胜率", "vsTF度电"],
         month_rows,
     )
+    st = summary.get("stability") or {}
+    if st:
+        md += [
+            "", "## 日稳定性与累计收益", "",
+            f"> 口径：{st.get('basis', '')}；Sharpe/Sortino 无风险利率=0，252 交易日年化，样本标准差 ddof=1。",
+            "",
+        ]
+        md += _table(
+            ["指标", "数值"],
+            [
+                ["日度样本数", st.get("days", 0)],
+                ["盈利日 / 亏损日 / 平盘日",
+                 f"{st.get('win_days', 0)} / {st.get('loss_days', 0)} / {st.get('flat_days', 0)}"],
+                ["盈利日占比",
+                 f"{(st.get('win_day_rate') or 0) * 100:.1f}%" if st.get("win_day_rate") is not None else "-"],
+                ["日均 / 中位日盈亏 (元)",
+                 f"{_fmt2(st.get('avg_daily_edge'), True)} / {_fmt2(st.get('median_daily_edge'), True)}"],
+                ["日盈亏标准差 (元)", _fmt2(st.get("std_daily_edge"))],
+                ["Sharpe（年化，日盈亏）", _fmt2(st.get("sharpe_annualized"))],
+                ["Sortino（年化，日盈亏）", _fmt2(st.get("sortino_annualized"))],
+                ["最大回撤 (元)", _fmt2(st.get("max_drawdown"))],
+                ["最大回撤/峰值",
+                 f"{(st.get('max_drawdown_pct') or 0) * 100:.2f}%" if st.get("max_drawdown_pct") is not None else "-"],
+                ["最大回撤区间",
+                 f"{st.get('max_drawdown_start') or '-'} ~ {st.get('max_drawdown_end') or '-'}"],
+                ["Profit Factor", _fmt2(st.get("profit_factor"))],
+                ["最长连亏 / 连盈 (日)",
+                 f"{st.get('longest_loss_streak', 0)} / {st.get('longest_win_streak', 0)}"],
+                ["最佳 / 最差单日 (元)",
+                 f"{_fmt2((st.get('best_day') or {}).get('edge'), True)} ({(st.get('best_day') or {}).get('date', '-')}) / "
+                 f"{_fmt2((st.get('worst_day') or {}).get('edge'), True)} ({(st.get('worst_day') or {}).get('date', '-')})"],
+            ],
+        )
+        md += [
+            "", "![累计 Edge 曲线](equity_curve.svg)", "",
+            "曲线数据见 `daily.csv` / `equity_curve.csv`（按标的日聚合，含累计权益与回撤）。",
+        ]
     val = summary.get("validation") or {}
     md += [
         "", "## 数据校验与限定", "",
@@ -225,7 +349,7 @@ def write_run_artifacts(
         f"- tick 时段告警（仅告警不截断）：{len(val.get('window_warnings') or [])} 条",
         "- 成交假设：盘口归档按卖1/买1当笔价格全额成交，不含十档深度/手续费/冲击成本；",
         "  成交数量按 0.1 MWh 向下取整；开盘冷却与挂单间隔遵循策略口径。",
-        "- 仓位口径：仓位% = (中长期底仓 + 净持仓) / 预测负荷；100% = 总持仓等于负荷预测。",
+        "- 仓位口径：仓位% = (中长期底仓 + 能量块净持仓) / 负荷预测；100% = 总持仓等于负荷预测。",
     ]
     if val.get("window_warnings"):
         md.append("- 时段告警明细见 `sessions.csv` 的 `warnings` 列。")
@@ -235,6 +359,7 @@ def write_run_artifacts(
     artifact_names = [
         "summary.json", "report.md", "universe.csv", "sessions.csv", "trades.csv",
         "rules.csv", "monthly.csv", "rules_monthly.csv", "directions_monthly.csv",
+        "daily.csv", "equity_curve.csv", "equity_curve.svg",
     ]
     artifacts = {}
     for name in artifact_names:
@@ -257,12 +382,15 @@ def compare_runs(dir_a: str | Path, dir_b: str | Path, out_dir: str | Path | Non
         "sessions_tested", "total_orders", "total_turnover_mwh", "total_edge_vs_da",
         "edge_per_mwh", "total_edge_vs_actual_da", "edge_vs_actual_per_mwh",
         "actual_orders", "actual_wins", "win_rate_actual", "win_rate_model",
+        "sharpe_daily", "max_drawdown_actual", "win_day_rate", "profit_factor",
     ]
     overall = []
     for k in keys:
         a, b = sa.get(k), sb.get(k)
         delta = None
-        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        if a is None and b is None:
+            delta = 0.0
+        elif isinstance(a, (int, float)) and isinstance(b, (int, float)):
             delta = round(b - a, 4)
         overall.append({"metric": k, "a": a, "b": b, "delta": delta})
 
