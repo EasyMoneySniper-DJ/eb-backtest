@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/EasyMoneySniper-DJ/eb-backtest/schemas/private.schema.json",
+  "title": "ebbt private company input (LocalPrivateProvider)",
+  "description": "Standard private-data JSON contract used with remote common data or LocalJSONProvider. Units: MWh/hour (load/base/actual_load/prior), MWh for prior_r1_used; dates YYYY-MM-DD.",
+  "type": "object",
+  "required": ["target_date", "load24", "base24"],
+  "properties": {
+    "schema_version": {"type": "string", "enum": ["1.0", "1"], "default": "1.0"},
+    "org_date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    "target_date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    "load24": {"$ref": "#/$defs/num24"},
+    "base24": {"$ref": "#/$defs/num24"},
+    "actual_load24": {"$ref": "#/$defs/nullable_num24"},
+    "prior24": {"$ref": "#/$defs/num24"},
+    "prior_eb24": {"$ref": "#/$defs/num24"},
+    "prior_role_vol": {
+      "type": "object",
+      "properties": {"1": {"type": "number"}, "2": {"type": "number"}},
+      "additionalProperties": true
+    },
+    "prior_r1_used": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0}},
+    "meta": {"type": "object", "additionalProperties": true}
+  },
+  "$defs": {
+    "num24": {"type": "array", "minItems": 24, "maxItems": 24, "items": {"type": "number"}},
+    "nullable_num24": {
+      "type": "array", "minItems": 24, "maxItems": 24,
+      "items": {"type": ["number", "null"]}
+    }
+  },
+  "additionalProperties": true
+}

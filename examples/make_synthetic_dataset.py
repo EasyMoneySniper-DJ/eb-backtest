@@ -64,6 +64,7 @@ def make_session_doc(org_date: str, target_date: str, seed: int = 1) -> dict:
         })
     actual = [round(x + rnd.uniform(-3, 3), 2) for x in da]
     return {
+        "schema_version": "1.0",
         "org_date": org_date,
         "target_date": target_date,
         "session_start": "14:00",

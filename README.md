@@ -2,6 +2,8 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+> Interface spec: [INTERFACES.md](INTERFACES.md) · AI agent guide (Chinese): [AI_GUIDE.md](AI_GUIDE.md)
+
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-d97706.svg)](https://polyformproject.org/licenses/noncommercial/1.0.0)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![CI](https://github.com/EasyMoneySniper-DJ/eb-backtest/actions/workflows/ci.yml/badge.svg)](https://github.com/EasyMoneySniper-DJ/eb-backtest/actions/workflows/ci.yml)
@@ -205,6 +207,7 @@ describes one “organization day → target day” session:
 
 ```json
 {
+  "schema_version": "1.0",
   "org_date": "2026-12-21",
   "target_date": "2026-12-24",
   "session_start": "14:00",
@@ -234,6 +237,7 @@ describes one “organization day → target day” session:
 
 | Field | Required | Description |
 |---|---|---|
+| `schema_version` | no | Data contract version; default `"1.0"`; unknown versions are skipped fail-closed |
 | `org_date` / `target_date` | yes | Organization / target dates `YYYY-MM-DD`; filenames may also contain `org__target` |
 | `load24` / `base24` | yes | 24-slot forecast load / medium-long-term base position (MWh/hour) |
 | `da_pred24` | yes for `v1` | 24-slot day-ahead forecast price; `null` means no forecast for that slot; used for `edge_vs_da` |
@@ -263,6 +267,7 @@ ebbt run --data-dir ./demo_data --strategy v1 --out-dir runs/v1_default
 ebbt show --dir runs/v1_default
 ebbt chart --dir runs/v1_default --target-date 2026-12-24 --data-dir ./demo_data
 ebbt strategies
+ebbt interfaces
 ebbt compare --a runs/v1_default --b runs/v1_r5_10
 ebbt build-native
 ```

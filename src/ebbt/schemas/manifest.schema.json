@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/EasyMoneySniper-DJ/eb-backtest/schemas/manifest.schema.json",
+  "title": "ebbt run_manifest.json",
+  "description": "Standard reproducibility manifest emitted by every ebbt run.",
+  "type": "object",
+  "required": ["framework", "framework_version", "schema_version", "run_id", "created_at", "strategy_id", "strategy_version", "params_requested", "params_effective", "validation", "reproduce_command"],
+  "properties": {
+    "framework": {"const": "ebbt"},
+    "framework_version": {"type": "string"},
+    "schema_version": {"type": "string"},
+    "run_id": {"type": "string"},
+    "created_at": {"type": "string"},
+    "strategy_id": {"type": "string"},
+    "strategy_version": {"type": "string"},
+    "filters": {"type": "object"},
+    "params_requested": {"type": "object"},
+    "params_effective": {"type": "object"},
+    "inputs": {"type": "object"},
+    "validation": {"type": "object"},
+    "reproduce_command": {"type": "string"},
+    "artifacts": {"type": "object", "additionalProperties": {"oneOf": [{"type": "string"}, {"type": "object"}]}}
+  },
+  "additionalProperties": true
+}

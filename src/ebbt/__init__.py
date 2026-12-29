@@ -12,7 +12,8 @@
 """
 from __future__ import annotations
 
-from ebbt.version import __version__
+from ebbt.version import __version__, SCHEMA_VERSION
+from ebbt.interfaces import interface_manifest
 from ebbt.models import SessionBundle, SessionKey, SessionValidation, TickSeries
 from ebbt.providers import (
     CompositeProvider,
@@ -34,7 +35,7 @@ from ebbt.strategies import (
 )
 
 __all__ = [
-    "__version__",
+    "__version__", "SCHEMA_VERSION", "interface_manifest",
     "SessionBundle", "SessionKey", "SessionValidation", "TickSeries",
     "DataProvider", "LocalJSONProvider", "LocalPrivateProvider",
     "RemoteCommonProvider", "RemoteError", "CompositeProvider",

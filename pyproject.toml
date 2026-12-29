@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "eb-backtest"
-version = "0.2.0"
+version = "0.2.1"
 description = "Lightweight event-driven energy-block backtesting framework (C++ accelerated optional)"
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -27,7 +27,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-ebbt = ["native/*.cpp", "gcl-ca.crt"]
+ebbt = ["native/*.cpp", "gcl-ca.crt", "schemas/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

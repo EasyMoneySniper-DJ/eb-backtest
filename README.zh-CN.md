@@ -2,6 +2,8 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+> 接口规范：[INTERFACES.md](INTERFACES.md) · AI 自动运行指南：[AI_GUIDE.md](AI_GUIDE.md)
+
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-d97706.svg)](https://polyformproject.org/licenses/noncommercial/1.0.0)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![CI](https://github.com/EasyMoneySniper-DJ/eb-backtest/actions/workflows/ci.yml/badge.svg)](https://github.com/EasyMoneySniper-DJ/eb-backtest/actions/workflows/ci.yml)
@@ -187,6 +189,7 @@ python examples/custom_strategy.py demo_data
 
 ```json
 {
+  "schema_version": "1.0",
   "org_date": "2026-12-21",
   "target_date": "2026-12-24",
   "session_start": "14:00",
@@ -216,6 +219,7 @@ python examples/custom_strategy.py demo_data
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
+| `schema_version` | 否 | 数据契约版本，默认 `"1.0"`；不支持版本 fail-closed 跳过 |
 | `org_date` / `target_date` | 是 | 组织日 / 标的日 `YYYY-MM-DD`；文件名也可包含 `org__target` |
 | `load24` / `base24` | 是 | 24 个时段负荷预测 / 中长期底仓（MWh/小时） |
 | `da_pred24` | `v1` 需要 | 24 点日前预测价；`null` 表示该时点无预测；用于 `edge_vs_da` |
@@ -242,6 +246,7 @@ ebbt run --data-dir ./demo_data --strategy v1 --out-dir runs/v1_default
 ebbt show --dir runs/v1_default
 ebbt chart --dir runs/v1_default --target-date 2026-12-24 --data-dir ./demo_data
 ebbt strategies
+ebbt interfaces
 ebbt compare --a runs/v1_default --b runs/v1_r5_10
 ebbt build-native
 ```

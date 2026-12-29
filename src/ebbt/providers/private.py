@@ -84,6 +84,9 @@ class LocalPrivateProvider:
             return False, f"私有数据解析失败：{exc}"
         if not isinstance(doc, dict):
             return False, self.MISSING_REASON
+        sv = doc.get("schema_version")
+        if sv is not None and str(sv).strip() not in ("1.0", "1"):
+            return False, f"不支持的私有数据 schema_version：{sv}"
         load = doc.get("load24")
         base = doc.get("base24")
         if not isinstance(load, list) or len(load) != 24 or not any(v is not None for v in load):

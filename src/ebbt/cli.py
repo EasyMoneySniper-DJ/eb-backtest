@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ebbt 命令行：run / validate / compare / show / chart / strategies / build-native。"""
+"""ebbt 命令行：run / validate / compare / show / chart / strategies / interfaces / build-native。"""
 from __future__ import annotations
 
 import argparse
@@ -111,6 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("logout", help="清除本地保存的登录凭据")
     sub.add_parser("whoami", help="查看当前登录公司/Token 信息")
     sub.add_parser("strategies", help="列出已注册策略")
+    sub.add_parser("interfaces", help="输出机器可读的接口清单（CLI/API/schema/产物/退出码，JSON）")
     ap_show = sub.add_parser("show", help="终端展示回测日稳定性与累计收益曲线")
     ap_show.add_argument("--dir", required=True, help="回测输出目录")
     ap_show.add_argument("--width", type=int, default=78, help="曲线宽度（字符列）")
@@ -155,35 +156,50 @@ def main(argv: list[str] | None = None) -> int:
             ad = get_strategy(sid)
             print(f"{sid}: {ad.display_name} @ {ad.version} (params={sorted(ad.allowed_params)})")
         return 0
+    if args.cmd == "interfaces":
+        from ebbt.interfaces import interface_manifest
+        print(json.dumps(interface_manifest(), ensure_ascii=False, indent=2))
+        return 0
     if args.cmd == "build-native":
         from ebbt import native
         ok, msg = native.build_native(force=args.force)
         print(("OK " if ok else "FAIL ") + msg)
         return 0 if ok else 1
     if args.cmd == "validate":
-        provider = _build_provider(args, need_private=False)
-        keys = provider.list_sessions(args.start_target or None, args.end_target or None,
-                                      args.start_org or None, args.end_org or None)
-        vals = [provider.validate_session(k) for k in keys]
-        out = {
-            "data_dir": str(getattr(provider, "root", "") or "remote"), "universe_total": len(keys),
-            "usable": sum(1 for v in vals if v.status == "usable"),
-            "skipped": sum(1 for v in vals if v.status != "usable"),
-            "skip_reason_counts": {},
-            "lookahead_violations": [
-                {"org_date": v.key.org_date, "target_date": v.key.target_date,
-                 "violations": [v.extra.get("lookahead", "")]}
-                for v in vals if v.skip_reason.startswith("信号存在前视")
-            ],
-        }
-        from collections import Counter
-        out["skip_reason_counts"] = dict(Counter(v.skip_reason for v in vals if v.status != "usable"))
-        print(json.dumps(out, ensure_ascii=False, indent=2))
-        return 0
+        try:
+            provider = _build_provider(args, need_private=False)
+            keys = provider.list_sessions(args.start_target or None, args.end_target or None,
+                                          args.start_org or None, args.end_org or None)
+            vals = [provider.validate_session(k) for k in keys]
+            from collections import Counter
+            from ebbt.version import SCHEMA_VERSION
+            out = {
+                "framework": "ebbt", "framework_version": __version__,
+                "schema_version": SCHEMA_VERSION,
+                "data_dir": str(getattr(provider, "root", "") or "remote"),
+                "universe_total": len(keys),
+                "usable": sum(1 for v in vals if v.status == "usable"),
+                "skipped": sum(1 for v in vals if v.status != "usable"),
+                "skip_reason_counts": dict(Counter(v.skip_reason for v in vals if v.status != "usable")),
+                "lookahead_violations": [
+                    {"org_date": v.key.org_date, "target_date": v.key.target_date,
+                     "violations": [v.extra.get("lookahead", "")]}
+                    for v in vals if v.skip_reason.startswith("信号存在前视")
+                ],
+            }
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            print(f"校验失败：{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
     if args.cmd == "compare":
-        comp = compare_runs(args.a, args.b, args.out or None)
-        print(json.dumps(comp, ensure_ascii=False, indent=2) if args.json else comparison_markdown(comp))
-        return 0
+        try:
+            comp = compare_runs(args.a, args.b, args.out or None)
+            print(json.dumps(comp, ensure_ascii=False, indent=2) if args.json else comparison_markdown(comp))
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            print(f"对比失败：{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
     if args.cmd == "show":
         from ebbt.terminal import render_report
         try:

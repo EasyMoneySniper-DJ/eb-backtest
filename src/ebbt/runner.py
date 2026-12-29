@@ -14,7 +14,7 @@ from ebbt import report as report_mod
 from ebbt.providers.base import DataProvider
 from ebbt.providers.local_json import LocalJSONProvider
 from ebbt.strategies import get_strategy
-from ebbt.version import __version__
+from ebbt.version import __version__, SCHEMA_VERSION
 
 BJT = timezone(timedelta(hours=8))
 FRAMEWORK_NAME = "ebbt"
@@ -182,6 +182,7 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
     }
     summary: dict[str, Any] = {
         "framework": FRAMEWORK_NAME, "framework_version": __version__,
+        "schema_version": SCHEMA_VERSION,
         "run_id": run_id, "created_at": created_at,
         "engine": "event" if hasattr(adapter, "strategy") else "session_adapter",
         "strategy_id": adapter.id, "strategy_version": adapter.version,
@@ -209,6 +210,7 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
     }
     manifest = {
         "framework": FRAMEWORK_NAME, "framework_version": __version__,
+        "schema_version": SCHEMA_VERSION,
         "run_id": run_id, "created_at": created_at,
         "strategy_id": adapter.id, "strategy_version": adapter.version,
         "filters": filters,

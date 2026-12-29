@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/EasyMoneySniper-DJ/eb-backtest/schemas/session.schema.json",
+  "title": "ebbt session input (LocalJSONProvider)",
+  "description": "Standard full-session JSON contract: organization date -> target date, 24-slot load/base/day-ahead forecast, advice, 5s order-book ticks. Units: MWh/hour for load/base, yuan/MWh for prices, MWh for tick volumes/limits.",
+  "type": "object",
+  "required": ["org_date", "target_date", "load24", "base24", "da_pred24", "ticks"],
+  "properties": {
+    "schema_version": {"type": "string", "enum": ["1.0", "1"], "default": "1.0"},
+    "org_date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    "target_date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    "session_start": {"type": "string", "pattern": "^\\d{1,2}:\\d{2}$", "default": ""},
+    "session_end": {"type": "string", "pattern": "^\\d{1,2}:\\d{2}$", "default": ""},
+    "load24": {"$ref": "#/$defs/num24", "description": "24-slot forecast load, MWh/hour"},
+    "base24": {"$ref": "#/$defs/num24", "description": "24-slot medium/long-term base position, MWh/hour"},
+    "prior24": {"$ref": "#/$defs/num24", "description": "Optional prior-session energy-block net position, MWh/hour"},
+    "prior_role_vol": {
+      "type": "object",
+      "properties": {"1": {"type": "number"}, "2": {"type": "number"}},
+      "additionalProperties": true
+    },
+    "prior_r1_used": {
+      "type": "object",
+      "description": "Optional per-slot prior R1 bought volume (key = slot 0..23 or string), MWh",
+      "additionalProperties": {"type": "number", "minimum": 0}
+    },
+    "da_pred24": {"$ref": "#/$defs/nullable_num24", "description": "24-slot day-ahead forecast price, yuan/MWh"},
+    "actual_da24": {"$ref": "#/$defs/nullable_num24", "description": "Optional actual day-ahead price, yuan/MWh"},
+    "advice24": {
+      "type": "array", "minItems": 24, "maxItems": 24,
+      "items": {"type": "string", "enum": ["buy", "sell", "", "BUY", "SELL"]}
+    },
+    "signals24": {"type": "array", "items": {"type": "string"}},
+    "hints24": {"type": "array", "items": {"type": "string"}},
+    "ticks": {
+      "oneOf": [
+        {"type": "array", "items": {"$ref": "#/$defs/tick"}, "minItems": 1},
+        {"type": "array", "items": {"$ref": "#/$defs/hour_block"}, "minItems": 1}
+      ]
+    },
+    "hours": {"type": "array", "items": {"$ref": "#/$defs/hour_block"}, "minItems": 1},
+    "meta": {"type": "object", "additionalProperties": true},
+    "as_of": {"type": "string"}
+  },
+  "$defs": {
+    "num24": {"type": "array", "minItems": 24, "maxItems": 24, "items": {"type": "number"}},
+    "nullable_num24": {
+      "type": "array", "minItems": 24, "maxItems": 24,
+      "items": {"type": ["number", "null"]}
+    },
+    "tick": {
+      "type": "object",
+      "required": ["ts", "ask1", "bid1"],
+      "properties": {
+        "ts": {"type": ["number", "string"], "description": "epoch seconds or ISO time"},
+        "slot": {"type": "integer", "minimum": 0, "maximum": 23},
+        "time_code": {"type": "integer", "minimum": 1, "maximum": 24},
+        "ask1": {"type": "number"},
+        "bid1": {"type": "number"},
+        "ask1_vol": {"type": "number"},
+        "bid1_vol": {"type": "number"},
+        "buy_limit": {"type": "number"},
+        "sell_limit": {"type": "number"},
+        "bid_eff": {"type": "number"},
+        "trade_role": {"type": ["string", "integer"]}
+      },
+      "additionalProperties": true,
+      "description": "Canonical tick fields; documented aliases (sale_price1, buy_price1, etc.) are accepted by normalize_ticks."
+    },
+    "hour_block": {
+      "type": "object",
+      "required": ["hour", "ticks"],
+      "properties": {
+        "hour": {"type": "integer", "minimum": 0, "maximum": 23},
+        "ticks": {"type": "array", "items": {"$ref": "#/$defs/tick"}}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": true
+}

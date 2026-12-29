@@ -26,6 +26,7 @@ from typing import Any
 
 from ebbt.models import SessionBundle, SessionKey, SessionValidation, TickSeries
 from ebbt.ticks import normalize_ticks
+from ebbt.version import SCHEMA_VERSION
 
 SKIP_MISSING_FILE = "场次文件缺失"
 SKIP_BAD_JSON = "场次 JSON 解析失败"
@@ -35,6 +36,7 @@ SKIP_NO_DA = "缺 da_pred24（日前预测价）"
 SKIP_NO_TICKS = "缺 tick（ticks/hours 为空）"
 SKIP_LOOKAHEAD = "信号存在前视（as_of > 组织日）"
 SKIP_BAD_FIELD = "字段格式不合法"
+SKIP_BAD_SCHEMA = "不支持的数据 schema_version"
 
 
 def _to_len24(value: Any, default: float | None = 0.0,
@@ -151,6 +153,13 @@ class LocalJSONProvider:
             val.status = "skipped"
             val.skip_reason = SKIP_BAD_JSON
             return val
+        sv = doc.get("schema_version")
+        if sv is not None and str(sv).strip() not in ("1.0", "1"):
+            val.status = "skipped"
+            val.skip_reason = SKIP_BAD_SCHEMA
+            val.extra["schema_version"] = str(sv)
+            return val
+        val.extra["schema_version"] = str(sv).strip() if sv is not None else SCHEMA_VERSION
         as_of = str(doc.get("as_of") or (doc.get("meta") or {}).get("as_of") or "").strip()
         val.signal_as_of = as_of
         if as_of and as_of > key.org_date:
@@ -229,7 +238,8 @@ class LocalJSONProvider:
             prior_role_vol=prior_role,
             prior_r1_used=prior_r1,
             ticks=ticks,
-            meta={**meta, "source_file": str(self._files.get(key, ""))},
+            meta={**meta, "schema_version": str(doc.get("schema_version") or SCHEMA_VERSION),
+                  "source_file": str(self._files.get(key, ""))},
         )
 
 
