@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "eb-backtest"
-version = "0.2.1"
+version = "0.2.2"
 description = "Lightweight event-driven energy-block backtesting framework (C++ accelerated optional)"
 readme = "README.md"
 license = {file = "LICENSE"}

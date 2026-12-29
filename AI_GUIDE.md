@@ -16,10 +16,11 @@
      （`ebt_...`）、本地私有数据目录（`private/*.json` 或 `*.json`）。
 3. **回测区间**（可选）：`start_target/end_target`（标的日，`YYYY-MM-DD`）。
 4. **策略参数**（可选）：默认 V1 即可；例如 `r5_threshold=10`、`r7_bid_discount=5`。
+   如果要自定义因子策略，请说明因子公式、数据字段、买卖阈值、下单量；AI 会按第 4 节生成 `EventStrategy`。
 5. **输出目录**：建议 `runs/<日期>_<说明>`（AI 自动创建，不要覆盖旧结果）。
 
 > 不要让用户手工改代码；不要让用户粘贴 Token 到公开场合；不要把 Token 写入仓库文件。
-> 若数据不是标准 JSON，见第 6 节，先确认字段和单位再转换。
+> 若数据不是标准 JSON，见第 8 节，先确认字段和单位再转换。
 
 ## 2. 给 AI 的标准操作流程（按顺序执行，每步记录结果）
 
@@ -152,7 +153,200 @@ AI 只需用文字总结「哪组更好、差多少钱、是否值得继续测�
 
 未知参数会被拒绝（`--param` 报错）；需要改策略逻辑时才改代码，普通用户不要改。
 
-## 4. 标准输出与产物（AI 读取位置）
+## 4. 自定义因子策略（计算因子 + 阈值触发买卖）
+
+框架公开版支持用户/第三方自定义因子策略，**不需要修改框架源码**：
+
+- 推荐用 `EventStrategy`（逐 tick）：每个 tick 计算一次因子，达到条件返回 `OrderRequest` 买入或卖出；
+- 也可以用 `StrategyAdapter`（整场）：适合滚动窗口、均值回归、24h 相对价值等复杂计算；
+- 因子阈值、下单量等都写成策略参数，运行时用 `--param 名称=数值` 覆盖；
+- 自定义策略文件通过 `ebbt run --strategy-module <文件.py> --strategy <策略id>` 加载；
+- 内置 V1 不支持挂任意公式；自定义因子使用 `EventStrategy` / `StrategyAdapter`。
+
+### 4.1 最小示例：盘口不平衡因子触发买卖
+
+把下面代码交给 AI 生成到 `examples/my_factor.py`（或在项目目录新建任意 `.py`）：
+
+```python
+from ebbt import OrderRequest
+from ebbt.strategies import EventStrategy, register_event_strategy
+
+
+class MyFactorStrategy(EventStrategy):
+    id = "my_factor"
+    display_name = "自定义因子阈值买卖"
+    version = "0.1"
+    default_params = {
+        "buy_threshold": 0.5,      # 因子 >= 该值买入
+        "sell_threshold": -0.5,    # 因子 <= 该值卖出
+        "order_amount": 2.0,       # 单次下单量 MWh
+        "depth_cap": True,
+        "open_cooldown_sec": 120,
+        "min_order_gap_sec": 10,
+    }
+    allowed_params = set(default_params)
+
+    def reset(self):
+        pass
+
+    def on_tick(self, event, snapshot, portfolio, params):
+        ask_vol = float(event["ask_vol"])
+        bid_vol = float(event["bid_vol"])
+        if ask_vol + bid_vol <= 0:
+            return None
+        factor = (bid_vol - ask_vol) / (bid_vol + ask_vol)  # 示例因子
+        if factor >= float(params["buy_threshold"]):
+            return OrderRequest(
+                slot=int(event["slot"]), action="buy",
+                amount=float(params["order_amount"]),
+                rule="FACTOR_BUY",
+                reason=f"factor={factor:.3f} >= {params['buy_threshold']}",
+            )
+        if factor <= float(params["sell_threshold"]):
+            return OrderRequest(
+                slot=int(event["slot"]), action="sell",
+                amount=float(params["order_amount"]),
+                rule="FACTOR_SELL",
+                reason=f"factor={factor:.3f} <= {params['sell_threshold']}",
+            )
+        return None
+
+
+register_event_strategy(MyFactorStrategy())
+```
+
+运行方式：
+
+```bash
+ebbt run --data-dir <数据目录> --strategy my_factor \
+  --strategy-module examples/my_factor.py \
+  --param buy_threshold=0.5 --param sell_threshold=-0.5 \
+  --param order_amount=2.0 --out-dir runs/my_factor_test --quiet
+```
+
+AI 生成自定义策略时必须做到：
+
+1. 先确认用户要的因子公式、字段来源、买卖阈值、下单量；
+2. 因子只能使用**当前 tick 及之前**的历史数据，不能偷看未来 tick；
+3. 先在小数据/合成数据验证跑通并查看 `trades.csv`，再用真实数据；
+4. 阈值、数量都做成参数，写进 `default_params` 与 `allowed_params`；
+5. 需要新增输入字段（例如 V3 的十档 OBI/边界因子）时，必须由 DataProvider 提供原始数据或 `bundle.meta`，不要编造或假设字段存在。
+
+### 4.2 不同字段能算什么
+
+| 数据来源 | 可计算的因子示例 |
+|---|---|
+| 标准 tick 字段：`ask1/bid1/ask_vol/bid_vol` | 盘口价差、top1 不平衡、microprice、microprice_diff、中价动量/均值回归 |
+| 标准 tick + `da_pred24` | 相对预测价的 basis、24h 相对价值、分时偏离 |
+| 扩展字段（需自定义 DataProvider 提供或扩展 schema） | 真正的 OBI3/OBI10/OBI_EMA（需要前 3/10 档深度）、边界因子 `boundary_factor_*`、外部因子建议 |
+
+当前公开数据契约只有 `ask1/bid1/ask1_vol/bid1_vol` 等标准字段；没有十档深度和边界因子。若用户的因子需要这些数据，先确认数据源是否能提供，再扩展 Provider/schema，不能直接假设 `event["obi10"]` 一定存在。
+
+### 4.3 让 AI 生成因子策略的提示词
+
+```text
+请根据下面的因子定义，生成一个 ebbt 自定义策略文件（EventStrategy），并先用合成数据验证：
+- 因子公式：<用自然语言或数学公式描述，例如 factor=(bid_vol-ask_vol)/(bid_vol+ask_vol)>
+- 使用字段：<如 ask1、bid1、ask_vol、bid_vol、da_pred24，或说明其他数据从哪来>
+- 买入条件：因子 >= <阈值>；卖出条件：因子 <= <阈值>（或其它条件）
+- 单次下单量/最大仓位/冷却时间：<...>
+- 只允许使用当前 tick 及历史数据，禁止未来函数。
+请生成代码、注册策略，使用 --strategy-module 运行合成数据示例，并检查 trades.csv 至少有成交。
+```
+
+## 5. 回测最少需要提供的数据（不含云端可拉取的公共数据）
+
+先分清两种模式：
+
+### 5.1 本地完整数据模式（不使用云端）
+
+本地每个场次一个 JSON 文件（`<data-dir>/sessions/*.json` 或 `<data-dir>/*.json`）。
+以下“最少”是指：让 `validate` 通过并且 V1 默认参数**能真实产生成交**。
+
+| 字段 | 最少要求 | 缺失的影响 |
+|---|---|---|
+| `org_date` | 必填 `YYYY-MM-DD` | 无法形成场次 |
+| `target_date` | 必填 `YYYY-MM-DD` | 无法形成场次 |
+| `load24` | 必填 24 个数字（MWh/小时） | 场次被跳过 |
+| `base24` | 必填 24 个数字（MWh/小时） | 场次被跳过 |
+| `da_pred24` | 必填 24 个数字（元/MWh；至少部分时点非空，V1 需要） | 缺值/全空会被跳过；部分 null 时对应时点不触发规则 |
+| `ticks` | 必填，至少包含每个时点的 `ts` + `time_code`（或 `slot`）+ `ask1` + `bid1` | 无 tick 场次会被跳过 |
+| tick 的 `ask1_vol` / `bid1_vol` / `buy_limit` / `sell_limit` | **V1 默认 `depth_cap=true` 时需要**（全缺失/为 0 时无法成交）；若设 `--param depth_cap=false` 可省，但不推荐 | 会显示有场次但 0 成交 |
+| `advice24` | V1 方向所需：24 个 `buy`/`sell`/`""`（可缺省，但缺省时 V1 只走中性 R7/R8，不触发 R1–R6） | 会少很多交易/规则 |
+| `session_start` / `session_end` | 推荐提供（`HH:MM`）；缺省以首笔 tick 为开盘且不设上界 | 冷却与收盘边界可能不准确 |
+| `actual_da24` | 可选；需要实际日前 Edge/胜率/日稳定性时必须提供 24 个数字 | 只输出 `edge_vs_da`，实际对账指标为空 |
+| `prior24` / `prior_role_vol` | 可选；同一标的日多场（T1/T2）或非首场建议提供 | 跨场持仓/反向额度默认按 0 处理，T2 结果会偏 |
+| `meta.as_of`（或 `as_of`） | 推荐提供（信号可得日） | 无法校验前视；建议按组织日填写 |
+| `schema_version` | 可选，默认 `"1.0"` | 可省略；填写非 1.0 会被跳过 |
+| tick 其余字段 `bid_eff` / `trade_role` | 可选；`bid_eff` 缺省按 1，`trade_role` 缺省按空 | 业务上需要限制/方向角色时需提供 |
+
+> 此时不需要自备 `actual_load24`（除非自定义策略需要）；`signals24/hints24` 仅展示用；`prior_r1_used` 可由回测框架自动跨场维护。
+> 完整 JSON 结构见 `schemas/session.schema.json`，字段含义见 `INTERFACES.md`。
+
+最小本地 JSON 可以理解为：
+
+```json
+{
+  "schema_version": "1.0",
+  "org_date": "2026-12-21",
+  "target_date": "2026-12-24",
+  "load24": ["24 个 MWh/小时数字"],
+  "base24": ["24 个 MWh/小时数字"],
+  "da_pred24": ["24 个元/MWh数字"],
+  "advice24": ["24 个 buy/sell/空字符串"],
+  "ticks": [
+    {
+      "ts": ["epoch 秒或 ISO 时间"],
+      "time_code": 1,
+      "ask1": 401.5, "bid1": 400.5,
+      "ask1_vol": 4.0, "bid1_vol": 5.0,
+      "buy_limit": 20.0, "sell_limit": 20.0
+    }
+  ],
+  "meta": {"as_of": "2026-12-21"}
+}
+```
+
+### 5.2 远端公共数据模式（服务器能拉到的不用提供）
+
+使用 `ebbt login` + `--private-data` 时，**服务器公共数据已包含**：
+
+- 场次日历/`org_date` 与 `target_date` 列表；
+- 5s tick 盘口归档；
+- `da_pred24`、`actual_da24`；
+- `advice24`、`signals24`、`hints24`；
+- 场次交易时间窗 `session_start/session_end`。
+
+因此用户本地**最少只需要每个标的日的私有 JSON**：
+
+| 私有字段 | 最少要求 | 说明 |
+|---|---|---|
+| `target_date` | 必填 `YYYY-MM-DD` | 与远程场次按标的日匹配 |
+| `load24` | 必填 24 个数字（MWh/小时） | 预测用电量 |
+| `base24` | 必填 24 个数字（MWh/小时） | 中长期底仓 |
+| `org_date` | 可选 | 同一标的日多个场次需要区分时填写；否则按 target_date 通用 |
+| `actual_load24` | 可选（引擎 V1 不直接用，自定义策略可用） | 24 个 MWh/小时 |
+| `prior24` / `prior_eb24` | 可选；同一标的日 T2/非首场建议提供 | 前场能量块净持仓（远程公共数据默认按 0，不自动提供） |
+| `prior_role_vol` | 可选 | 前场买/卖量，跨场反向额度约束用 |
+| `prior_r1_used` | 可选 | 一般由回测 runner 自动累计；手工接续时填写 |
+| `schema_version` | 可选，默认 `"1.0"` | 非支持版本会被跳过 |
+
+最小私有 JSON：
+
+```json
+{
+  "schema_version": "1.0",
+  "target_date": "2026-12-24",
+  "load24": ["24 个 MWh/小时数字"],
+  "base24": ["24 个 MWh/小时数字"]
+}
+```
+
+因此远端模式下用户**不需要提供** tick、交易日历、`da_pred24`、`actual_da24`、`advice24`、`signals/hints`、场次时间窗——这些由服务器公共数据提供；但**必须提供 `load24` 和 `base24`**，且需要有效的只读 Token（`ebbt login`）。如果要做 T2/多场准确回测，建议在私有 JSON 补 `prior24`。
+
+> 备注：远端公共数据当前对 `actual_da24` 有覆盖范围限制，缺失时 `ebt` 只输出模型口径 `edge_vs_da`，实际对账指标会为空；需要完整实际对账请使用本地完整数据或补齐对应日期数据。
+
+## 6. 标准输出与产物（AI 读取位置）
 
 输出目录固定包含：
 
@@ -165,7 +359,7 @@ AI 只需用文字总结「哪组更好、差多少钱、是否值得继续测�
 AI 复述数字时必须来自 `summary.json` 或命令 JSON 输出，不要估算、不要编造。
 字段完整定义见 `INTERFACES.md` 第 3.4/5 节与 `schemas/manifest.schema.json`。
 
-## 5. 常见故障排查
+## 7. 常见故障排查
 
 | 现象 | 处理 |
 |---|---|
@@ -182,7 +376,7 @@ AI 复述数字时必须来自 `summary.json` 或命令 JSON 输出，不要估�
 
 所有 CLI 错误写 stderr；退出码 `0` 成功、`1` 运行/IO 失败、`2` 用法错误（argparse）。
 
-## 6. 用户给的是 Excel/CSV/其他格式数据怎么办（先确认再转换）
+## 8. 用户给的是 Excel/CSV/其他格式数据怎么办（先确认再转换）
 
 AI 可以帮用户转换为标准 JSON，但必须遵守：
 
@@ -195,7 +389,7 @@ AI 可以帮用户转换为标准 JSON，但必须遵守：
 4. 转换后先跑 `ebbt validate --data-dir <目录>`，确认可用率与 0 前视后再回测；
 5. 任何单位/映射不确定时，先向用户确认，不要凭猜测换算。
 
-## 7. 安全、边界与诚实原则（AI 必须遵守）
+## 9. 安全、边界与诚实原则（AI 必须遵守）
 
 - 不得把 Token、密码、真实客户数据写入仓库、报告或提交到 GitHub；
 - 不得修改/删除用户原始数据；所有输出写到 `runs/` 或用户指定目录；
@@ -203,7 +397,7 @@ AI 可以帮用户转换为标准 JSON，但必须遵守：
 - 失败时直接报告失败原因与 stderr，不要绕过校验或静默改参数；
 - 只使用 `ebbt interfaces` / `INTERFACES.md` / `schemas/` 定义的标准接口，不调用内部私有路径。
 
-## 8. 可直接复制给 AI 的开场提示词
+## 10. 可直接复制给 AI 的开场提示词
 
 ```text
 你是我的能量块回测执行助手。请严格按照仓库中的 AI_GUIDE.md 和 INTERFACES.md 操作，
@@ -229,7 +423,7 @@ AI 可以帮用户转换为标准 JSON，但必须遵守：
 8. 最后给我：输出目录、关键指标、警告/跳过原因、下一步建议。不要编造任何数字。
 ```
 
-## 9. 用户验收清单（非技术版）
+## 11. 用户验收清单（非技术版）
 
 - [ ] `ebbt --version` 正常输出版本
 - [ ] `ebbt interfaces` 输出了 `schema_version`、commands、schemas

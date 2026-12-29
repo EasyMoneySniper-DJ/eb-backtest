@@ -65,5 +65,6 @@ def interface_manifest() -> dict[str, Any]:
         "schema_dir": str(SCHEMA_DIR),
         "artifacts": ARTIFACT_FILES,
         "exit_codes": EXIT_CODES,
+        "custom_strategy_entrypoint": "ebbt run --strategy-module <plugin.py> --strategy <id> [--param KEY=VALUE]",
         "strategies": strategies,
     }

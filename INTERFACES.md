@@ -207,6 +207,7 @@ class MyEvent(EventStrategy):
 - `--data-dir DIR`：本地完整场次（`DIR/sessions/*.json` 或 `DIR/*.json`）
 - `--private-data DIR` + `--server URL --token TOKEN [--ca-bundle PATH]`：远端公共数据 + 本地私有数据
 - `--start-target/--end-target/--start-org/--end-org`：日期过滤
+- `--strategy-module FILE.py`（可重复）：加载自定义策略插件文件；文件内调用 `register_event_strategy` / `register_strategy` 后即可用 `--strategy <id>` 运行
 - `--param KEY=VALUE`（可重复）：策略参数覆盖；未知参数报错
 - `--out-dir DIR`：产物目录
 - 退出码：`0` 成功；`1` 运行/IO/校验失败；`2` argparse 用法错误
@@ -243,6 +244,8 @@ GET /api/ebbt/common/ticks/{org}__{target}
 约定：`/session/{org}__{target}` 返回 `advice24/hints24/da_pred24/actual_da24` 与场次窗口；
 `/ticks/{org}__{target}` 返回 gzip JSON（`hours` 结构，字段同 2.1）。`401` 表示 token 缺失/失效；
 `400` 表示前视或参数不合法。结果缓存于 `~/.cache/ebbt/remote/<server-hash>/`（`EBT_CACHE_DIR` 可覆盖）。
+
+> 自定义因子策略：实现 `EventStrategy` 后调用 `register_event_strategy`，通过 `ebbt run --strategy-module <文件.py> --strategy <id> --param ...` 加载；最小数据要求详见 `AI_GUIDE.md` 第 5 节。
 
 ## 7. 兼容性与版本
 

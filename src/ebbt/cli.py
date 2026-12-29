@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import sys
@@ -83,6 +84,19 @@ def _build_provider(args: argparse.Namespace, *, need_private: bool = False):
     return LocalJSONProvider(args.data_dir)
 
 
+def load_strategy_modules(paths: list[str] | None) -> None:
+    """导入自定义策略插件文件（模块内应调用 register_event_strategy / register_strategy）。"""
+    for raw in paths or []:
+        path = Path(raw).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"策略模块不存在：{path}")
+        spec = importlib.util.spec_from_file_location(f"ebbt_plugin_{path.stem}_{abs(hash(str(path)))}", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"无法加载策略模块：{path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="ebbt", description=f"ebbt {__version__} 能量块事件回测库")
     ap.add_argument("--version", action="version", version=__version__)
@@ -91,6 +105,8 @@ def main(argv: list[str] | None = None) -> int:
     ap_run = sub.add_parser("run", help="运行回测")
     _add_filter_args(ap_run)
     ap_run.add_argument("--strategy", default="v1")
+    ap_run.add_argument("--strategy-module", action="append", default=[],
+                        help="导入自定义策略的 Python 文件路径（可重复；文件内调用 register_*_strategy）")
     ap_run.add_argument("--out-dir", default="")
     ap_run.add_argument("--param", action="append", default=[], help="策略参数 KEY=VALUE")
     ap_run.add_argument("--quiet", action="store_true")
@@ -223,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "run":
         try:
+            load_strategy_modules(args.strategy_module)
             provider = _build_provider(args, need_private=True if (args.private_data or args.token or args.server) else False)
             summary = run_backtest(RunConfig(
                 data_dir=args.data_dir, strategy=args.strategy,

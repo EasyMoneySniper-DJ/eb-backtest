@@ -284,6 +284,18 @@ ebbt logout
 `--start-org` / `--end-org` (organization-date filters), plus repeatable
 `--param KEY=VALUE` overrides.
 
+
+Custom factor strategy plugin (no core code change needed):
+
+```bash
+ebbt run --data-dir ./demo_data --strategy my_factor \
+  --strategy-module ./my_factor.py \
+  --param buy_threshold=0.5 --param sell_threshold=-0.5 \
+  --out-dir runs/my_factor
+```
+
+See `AI_GUIDE.md` (Chinese) for a factor implementation template, threshold workflow and minimum data requirements.
+
 ## 📊 Built-in V1 reference strategy
 
 The built-in `v1` strategy implements the R1–R8 event rules in

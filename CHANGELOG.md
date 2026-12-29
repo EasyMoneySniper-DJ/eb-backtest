@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.2 (2026-12-29)
+
+- Added first-class custom factor strategy plugin support: `ebbt run --strategy-module <file.py> --strategy <id>` loads `EventStrategy` / `StrategyAdapter` definitions registered in an external Python file; factor thresholds and order sizes are ordinary `--param` values.
+- Added `AI_GUIDE.md` sections for:
+  - custom factor calculation + threshold buy/sell workflow (with a minimal `EventStrategy` template and AI prompt);
+  - minimum data required for local full-data mode vs remote-common-data mode (explicitly excluding cloud-fetchable public data), including which fields are needed for validation, actual orders, actual-settlement metrics, T2 prior info and lookahead checks.
+- Added/updated `INTERFACES.md` and `ebbt interfaces` (`custom_strategy_entrypoint`) to document the plugin interface.
+
 ## v0.2.1 (2026-12-29)
 
 - Formalized standard interfaces: added `INTERFACES.md` (canonical contract for data,

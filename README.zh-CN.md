@@ -263,6 +263,18 @@ ebbt logout
 `--start-org` / `--end-org`（组织日过滤），以及可重复的 `--param KEY=VALUE`
 参数覆盖。
 
+
+自定义因子策略插件（无需修改框架源码）：
+
+```bash
+ebbt run --data-dir ./demo_data --strategy my_factor \
+  --strategy-module ./my_factor.py \
+  --param buy_threshold=0.5 --param sell_threshold=-0.5 \
+  --out-dir runs/my_factor
+```
+
+自定义因子实现模板、阈值流程与最少数据要求见 `AI_GUIDE.md` 第 4、5 节。
+
 ## 📊 内置 V1 参考策略
 
 内置 `v1` 策略在 `src/ebbt/v1_engine.py` 中实现 R1–R8 事件规则（C++17 同口径
