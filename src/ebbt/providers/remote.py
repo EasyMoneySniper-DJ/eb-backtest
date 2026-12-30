@@ -255,6 +255,8 @@ class RemoteCommonProvider:
             actual_load24=[None] * 24,
             signals24=[str(x or "") for x in _list24("signals24", "")],
             hints24=[str(x or "") for x in _list24("hints24", "")],
+            market_price24=_list24("market_price24", None),
+            market_volume24=_list24("market_volume24", None),
             ticks=ticks,
             meta={"remote": True, "source_key": f"{key.org_date}__{key.target_date}",
                   "boundary_as_of": meta.get("boundary_as_of", ""),

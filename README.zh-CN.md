@@ -41,6 +41,7 @@
   与最近/最差日明细；`ebbt chart` 输出自包含的单标的日 24 时点价格+买卖点 HTML。
 - **A/B 对比** — `ebbt compare --a runA --b runB` 输出总体/分规则/分月差异，
   并对比日稳定性摘要指标。
+- **相对市场 alpha（可选）** — 提供标的日全市场 `market_price24` / `market_volume24` 后，自动输出市场基准单位收益与相对 alpha（分母=策略当日成交量），写入 `daily.csv` / `report.md` / `summary.json`。
 - **可选 C++17 原生内核** — 加速内置 V1 事件循环；首次使用自动编译，也可
   `ebbt build-native` 预编译。
 - **可选远端公共数据模式** — 只读 API Token 访问共享交易日历/tick/预测数据；

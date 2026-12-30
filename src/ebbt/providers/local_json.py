@@ -235,6 +235,8 @@ class LocalJSONProvider:
             actual_da24=_to_len24(doc.get("actual_da24"), None, allow_none=True),
             signals24=_to_str24(doc.get("signals24")),
             hints24=_to_str24(doc.get("hints24")),
+            market_price24=_to_len24(doc.get("market_price24"), None, allow_none=True),
+            market_volume24=_to_len24(doc.get("market_volume24"), None, allow_none=True),
             prior_role_vol=prior_role,
             prior_r1_used=prior_r1,
             ticks=ticks,

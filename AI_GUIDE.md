@@ -20,7 +20,7 @@
 5. **输出目录**：建议 `runs/<日期>_<说明>`（AI 自动创建，不要覆盖旧结果）。
 
 > 不要让用户手工改代码；不要让用户粘贴 Token 到公开场合；不要把 Token 写入仓库文件。
-> 若数据不是标准 JSON，见第 8 节，先确认字段和单位再转换。
+> 若数据不是标准 JSON，见第 9 节，先确认字段和单位再转换。
 
 ## 2. 给 AI 的标准操作流程（按顺序执行，每步记录结果）
 
@@ -278,6 +278,7 @@ AI 生成自定义策略时必须做到：
 | `prior24` / `prior_role_vol` | 可选；同一标的日多场（T1/T2）或非首场建议提供 | 跨场持仓/反向额度默认按 0 处理，T2 结果会偏 |
 | `meta.as_of`（或 `as_of`） | 推荐提供（信号可得日） | 无法校验前视；建议按组织日填写 |
 | `schema_version` | 可选，默认 `"1.0"` | 可省略；填写非 1.0 会被跳过 |
+| `market_price24` / `market_volume24` | 可选；做相对市场 alpha 时需要 | 标的日全市场加权均价（元/MWh）/总成交量（MWh，24 点合并全天场次） |
 | tick 其余字段 `bid_eff` / `trade_role` | 可选；`bid_eff` 缺省按 1，`trade_role` 缺省按空 | 业务上需要限制/方向角色时需提供 |
 
 > 此时不需要自备 `actual_load24`（除非自定义策略需要）；`signals24/hints24` 仅展示用；`prior_r1_used` 可由回测框架自动跨场维护。
@@ -330,6 +331,7 @@ AI 生成自定义策略时必须做到：
 | `prior_role_vol` | 可选 | 前场买/卖量，跨场反向额度约束用 |
 | `prior_r1_used` | 可选 | 一般由回测 runner 自动累计；手工接续时填写 |
 | `schema_version` | 可选，默认 `"1.0"` | 非支持版本会被跳过 |
+| `market_price24` / `market_volume24` | 可选；做相对市场 alpha 时需要 | 标的日全市场加权均价 / 总成交量（24 点；若服务端未提供可放这里） |
 
 最小私有 JSON：
 
@@ -346,7 +348,33 @@ AI 生成自定义策略时必须做到：
 
 > 备注：远端公共数据当前对 `actual_da24` 有覆盖范围限制，缺失时 `ebt` 只输出模型口径 `edge_vs_da`，实际对账指标会为空；需要完整实际对账请使用本地完整数据或补齐对应日期数据。
 
-## 6. 标准输出与产物（AI 读取位置）
+## 6. 市场基准与相对 alpha（可选）
+
+如果数据中包含标的日的全市场成交数据，回测会自动输出相对市场 alpha：
+
+标准可选字段（target-day 全市场合并口径，同一标的日 T1/T2 共用一份）：
+
+- `market_price24`：该标的日全市场 24 小时成交量加权均价（元/MWh，`null` 表示缺失）；
+- `market_volume24`：该标的日全市场 24 小时总成交量（MWh，`null` 表示缺失）；
+- 两者可放 session JSON，也可放远端模式的私有 JSON；缺失时 alpha 字段为 null，不影响回测。
+
+计算口径（标的日聚合，分母为策略当日成交量 `Q_strat`）：
+
+```text
+e_mkt(D) = Σ_h Q_mkt(D,h) × (DA(D,h) − P_mkt(D,h)) / Σ_h Q_mkt(D,h)   # 元/MWh
+e_strat(D) = 策略当日 edge / Q_strat(D)                              # 元/MWh
+alpha_unit(D) = e_strat(D) − e_mkt(D)                                # 元/MWh
+alpha(D) = 策略当日 edge − e_mkt(D) × Q_strat(D)                     # 元
+```
+
+- `DA` 用 `actual_da24` 得实际 alpha，用 `da_pred24` 得模型 alpha；
+- 默认 `DA − P_mkt` 为市场采购口径（能量块比日前便宜为正）；若需反号请明确说明；
+- 输出字段：`market_unit_edge_actual/model`、`market_vwap`、`market_qty_mwh`、
+  `alpha_actual/model`、`alpha_unit_actual/model`、`cumulative_alpha_*`、
+  `market_alpha_*`、`market_coverage_pct`；见 `report.md` 与 `daily.csv`。
+- 市场字段缺失的日期不会伪造默认 0；会通过覆盖率和空值体现。
+
+## 7. 标准输出与产物（AI 读取位置）
 
 输出目录固定包含：
 
@@ -359,7 +387,7 @@ AI 生成自定义策略时必须做到：
 AI 复述数字时必须来自 `summary.json` 或命令 JSON 输出，不要估算、不要编造。
 字段完整定义见 `INTERFACES.md` 第 3.4/5 节与 `schemas/manifest.schema.json`。
 
-## 7. 常见故障排查
+## 8. 常见故障排查
 
 | 现象 | 处理 |
 |---|---|
@@ -376,7 +404,7 @@ AI 复述数字时必须来自 `summary.json` 或命令 JSON 输出，不要估�
 
 所有 CLI 错误写 stderr；退出码 `0` 成功、`1` 运行/IO 失败、`2` 用法错误（argparse）。
 
-## 8. 用户给的是 Excel/CSV/其他格式数据怎么办（先确认再转换）
+## 9. 用户给的是 Excel/CSV/其他格式数据怎么办（先确认再转换）
 
 AI 可以帮用户转换为标准 JSON，但必须遵守：
 
@@ -389,7 +417,7 @@ AI 可以帮用户转换为标准 JSON，但必须遵守：
 4. 转换后先跑 `ebbt validate --data-dir <目录>`，确认可用率与 0 前视后再回测；
 5. 任何单位/映射不确定时，先向用户确认，不要凭猜测换算。
 
-## 9. 安全、边界与诚实原则（AI 必须遵守）
+## 10. 安全、边界与诚实原则（AI 必须遵守）
 
 - 不得把 Token、密码、真实客户数据写入仓库、报告或提交到 GitHub；
 - 不得修改/删除用户原始数据；所有输出写到 `runs/` 或用户指定目录；
@@ -397,7 +425,7 @@ AI 可以帮用户转换为标准 JSON，但必须遵守：
 - 失败时直接报告失败原因与 stderr，不要绕过校验或静默改参数；
 - 只使用 `ebbt interfaces` / `INTERFACES.md` / `schemas/` 定义的标准接口，不调用内部私有路径。
 
-## 10. 可直接复制给 AI 的开场提示词
+## 11. 可直接复制给 AI 的开场提示词
 
 ```text
 你是我的能量块回测执行助手。请严格按照仓库中的 AI_GUIDE.md 和 INTERFACES.md 操作，
@@ -423,7 +451,7 @@ AI 可以帮用户转换为标准 JSON，但必须遵守：
 8. 最后给我：输出目录、关键指标、警告/跳过原因、下一步建议。不要编造任何数字。
 ```
 
-## 11. 用户验收清单（非技术版）
+## 12. 用户验收清单（非技术版）
 
 - [ ] `ebbt --version` 正常输出版本
 - [ ] `ebbt interfaces` 输出了 `schema_version`、commands、schemas

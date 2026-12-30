@@ -79,5 +79,14 @@ class CompositeProvider:
                 }
             except Exception:
                 pass
+        market_price = bundle.market_price24
+        if isinstance(doc.get("market_price24"), list):
+            market_price = [float(v) if v is not None else None
+                            for v in (list(doc["market_price24"]) + [None] * 24)[:24]]
+        market_vol = bundle.market_volume24
+        if isinstance(doc.get("market_volume24"), list):
+            market_vol = [float(v) if v is not None else None
+                          for v in (list(doc["market_volume24"]) + [None] * 24)[:24]]
         return replace(bundle, load24=load24, base24=base24, actual_load24=actual_load,
-                       prior24=prior24, prior_role_vol=prior_role)
+                       prior24=prior24, prior_role_vol=prior_role,
+                       market_price24=market_price, market_volume24=market_vol)

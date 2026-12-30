@@ -66,5 +66,13 @@ def interface_manifest() -> dict[str, Any]:
         "artifacts": ARTIFACT_FILES,
         "exit_codes": EXIT_CODES,
         "custom_strategy_entrypoint": "ebbt run --strategy-module <plugin.py> --strategy <id> [--param KEY=VALUE]",
+        "market_baseline_fields": [
+            "market_price24", "market_volume24",
+            "market_unit_edge_actual", "market_unit_edge_model",
+            "market_vwap", "market_qty_mwh", "market_coverage_pct_actual",
+            "market_baseline_actual", "market_baseline_model",
+            "alpha_actual", "alpha_model", "alpha_unit_actual", "alpha_unit_model",
+            "cumulative_alpha_actual", "cumulative_alpha_model",
+        ],
         "strategies": strategies,
     }

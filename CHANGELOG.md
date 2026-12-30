@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.2.3 (2026-12-29)
+
+- Added market-baseline relative alpha (target-day aggregation, denominator `Q_strat`):
+  - optional standard fields `market_price24` (all-market volume-weighted average price per
+    hour for the target day, all sessions merged) and `market_volume24` (all-market total
+    traded volume per hour for the target day);
+  - `market_unit_edge = Σ_h Q_mkt_h × (DA_h − P_mkt_h) / Σ_h Q_mkt_h`;
+  - daily `alpha_actual = strategy_edge_actual − market_unit_edge_actual × turnover_mwh`
+    (same for model using `da_pred24`), `alpha_unit_actual = alpha_actual / turnover_mwh`;
+  - summary/daily/report/CSV/compare/show now include market baseline, alpha totals,
+    alpha per MWh, alpha win rate, coverage percentage and cumulative alpha;
+  - optional fields also supported in private JSON for remote common-data mode.
+- Version bumps to `0.2.3` (schema_version remains `"1.0"`, optional additive fields).
+
 ## v0.2.2 (2026-12-29)
 
 - Added first-class custom factor strategy plugin support: `ebbt run --strategy-module <file.py> --strategy <id>` loads `EventStrategy` / `StrategyAdapter` definitions registered in an external Python file; factor thresholds and order sizes are ordinary `--param` values.

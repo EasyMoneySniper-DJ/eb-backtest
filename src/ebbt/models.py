@@ -71,6 +71,10 @@ class SessionBundle:
     prior_role_vol: dict[str, float] = field(default_factory=lambda: {"1": 0.0, "2": 0.0})
     # 同一标的日此前场次各时点 R1 累计买入量（MWh）；T1+T2 合计固定 30MWh 封顶
     prior_r1_used: dict[int, float] = field(default_factory=dict)
+    # 可选：标的日全市场每小时总成交量（MWh）/成交量加权均价（元/MWh）
+    # 标准口径为目标日全市场合并曲线（同一标的日 T1/T2 共享一份），用于市场基准 alpha。
+    market_price24: list[float | None] = field(default_factory=lambda: [None] * 24)
+    market_volume24: list[float | None] = field(default_factory=lambda: [None] * 24)
     ticks: TickSeries = field(default_factory=TickSeries)
     meta: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)

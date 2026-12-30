@@ -174,6 +174,11 @@ def render_report(out_dir: str | Path, *, cols: int = 78, rows_h: int = 15,
     lines.append(f"  最大回撤        : {_fmt(md)} 元"
                  + (f" ({mdp * 100:.2f}%)" if isinstance(mdp, (int, float)) else "")
                  + f"  {st.get('max_drawdown_start') or '-'} ~ {st.get('max_drawdown_end') or '-'}")
+    if st.get("alpha_days"):
+        lines.append(f"  市场 alpha      : 合计 {_fmt(st.get('alpha_total_actual'), True)} 元  "
+                     f"({_fmt(st.get('alpha_per_mwh_actual'), True)} 元/MWh)  "
+                     f"盈利日 {(st.get('alpha_win_days') or 0)}/{st.get('alpha_days')} "
+                     f"({(st.get('alpha_win_rate') or 0) * 100:.1f}%)")
     lines.append(f"  Profit Factor   : {_fmt(st.get('profit_factor'))}   "
                  f"最长连亏/连盈 {st.get('longest_loss_streak', 0)} / {st.get('longest_win_streak', 0)} 日")
     bd, wd = st.get("best_day") or {}, st.get("worst_day") or {}

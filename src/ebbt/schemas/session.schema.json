@@ -32,6 +32,8 @@
     },
     "signals24": {"type": "array", "items": {"type": "string"}},
     "hints24": {"type": "array", "items": {"type": "string"}},
+    "market_price24": {"$ref": "#/$defs/nullable_num24", "description": "Optional target-day all-market volume-weighted average price per hour (yuan/MWh), all sessions merged"},
+    "market_volume24": {"$ref": "#/$defs/nullable_num24", "description": "Optional target-day all-market total traded volume per hour (MWh), all sessions merged"},
     "ticks": {
       "oneOf": [
         {"type": "array", "items": {"$ref": "#/$defs/tick"}, "minItems": 1},

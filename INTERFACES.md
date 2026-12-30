@@ -58,6 +58,8 @@ Schema 目录：`src/ebbt/schemas/`（安装后在 `ebbt/schemas/`；可用 `pyt
 | `signals24` / `hints24` | string[] | `[]` | 展示字段 |
 | `meta` | object | `{}` | `meta.as_of` 为信号可得日；晚于 `org_date` 触发前视 fail-closed |
 | `as_of` | string | — | 等价于 `meta.as_of` |
+| `market_price24` | (number\|null)[24] | null | 可选：标的日全市场成交量加权均价（元/MWh），所有场次合并 |
+| `market_volume24` | (number\|null)[24] | null | 可选：标的日全市场总成交量（MWh），所有场次合并 |
 
 `ticks` 标准结构（平铺）：
 
@@ -100,7 +102,8 @@ Schema 目录：`src/ebbt/schemas/`（安装后在 `ebbt/schemas/`；可用 `pyt
 `LocalPrivateProvider` / 远端模式使用；按 `target_date` 匹配，也可显式 `org_date` 精确匹配。
 
 必填：`target_date`, `load24`, `base24`；可选：`schema_version`, `org_date`, `actual_load24`,
-`prior24`, `prior_eb24`, `prior_role_vol`, `prior_r1_used`, `meta`。单位口径同 2.1。
+`prior24`, `prior_eb24`, `prior_role_vol`, `prior_r1_used`, `market_price24`,
+`market_volume24`, `meta`。单位口径同 2.1。
 
 ### 2.3 数据校验与标准跳过原因
 
@@ -182,6 +185,11 @@ class MyEvent(EventStrategy):
   `win_rate_actual`, `win_rate_model`, `model_wins`, `buy_orders`, `sell_orders`
 - 稳定性：`daily`, `stability`, `sharpe_daily`, `max_drawdown_actual`, `win_day_rate`,
   `profit_factor`
+- 市场基准/alpha：`market_alpha_days`, `market_alpha_win_days`, `market_alpha_win_rate`,
+  `market_alpha_total_actual/model`, `market_alpha_per_mwh_actual/model`,
+  `market_alpha_sharpe_annualized`, `market_baseline_total_actual/model`,
+  `market_coverage_pct`；日度 `daily.csv` 含 `market_vwap`、`market_unit_edge_*`、
+  `alpha_actual/model`、`alpha_unit_*`、`cumulative_alpha_*`
 - 分解：`rule_summary`, `monthly`, `rules_monthly`, `directions_monthly`, `overall`, `validation`
 - `validation`：`universe_total`, `usable`, `tested`, `skipped`, `skip_reason_counts`,
   `lookahead_violations`, `window_warnings`, `warnings`, `errors`
@@ -228,6 +236,10 @@ class MyEvent(EventStrategy):
 | `trades.csv` | 标准成交明细（见 3.2 字段） |
 | `rules.csv` / `monthly.csv` / `rules_monthly.csv` / `directions_monthly.csv` | 聚合明细 |
 | `daily.csv` / `equity_curve.csv` / `equity_curve.svg` | 按标的日聚合、累计权益、回撤 |
+
+> 市场基准 alpha：标的日聚合口径，`e_mkt = Σ Q_mkt_h(DA_h−P_mkt_h)/ΣQ_mkt_h`；
+> `alpha = 策略当日 edge − e_mkt × Q_strat`（单位收益 `alpha_unit = alpha / Q_strat`）。
+> `market_price24 / market_volume24` 缺失时 alpha 为 null，不伪造数据。详见 `AI_GUIDE.md` 第 6 节。
 
 ## 6. 远端公共数据接口（可选）
 

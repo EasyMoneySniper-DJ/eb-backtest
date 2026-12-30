@@ -78,11 +78,18 @@ DAILY_COLUMNS = [
     "actual_orders", "actual_wins", "win_rate_actual",
     "cumulative_edge_vs_da", "cumulative_edge_vs_actual", "peak_edge_vs_actual",
     "drawdown_actual", "drawdown_pct",
+    "strategy_unit_edge_actual", "strategy_unit_edge_model",
+    "market_qty_mwh", "market_vwap", "market_unit_edge_actual", "market_unit_edge_model",
+    "market_coverage_pct_actual", "market_coverage_pct_model",
+    "market_baseline_actual", "market_baseline_model",
+    "alpha_actual", "alpha_model", "alpha_unit_actual", "alpha_unit_model",
+    "cumulative_alpha_actual", "cumulative_alpha_model",
 ]
 
 EQUITY_COLUMNS = [
     "target_date", "edge_vs_actual", "cumulative_edge_vs_actual",
     "edge_vs_da", "cumulative_edge_vs_da", "drawdown_actual", "drawdown_pct",
+    "alpha_actual", "cumulative_alpha_actual", "alpha_model", "cumulative_alpha_model",
 ]
 
 
@@ -339,6 +346,27 @@ def write_run_artifacts(
             "", "![累计 Edge 曲线](equity_curve.svg)", "",
             "曲线数据见 `daily.csv` / `equity_curve.csv`（按标的日聚合，含累计权益与回撤）。",
         ]
+        if st.get("alpha_days"):
+            md += [
+                "", "### 相对市场 alpha（标的日聚合，分母 Q_strat）", "",
+                f"> 市场基准 = 标的日全市场总成交量加权均价相对 DA 的单位收益；"
+                f"alpha = 策略当日收益 − 市场单位收益 × 策略当日成交量。",
+                "",
+            ]
+            md += _table(
+                ["指标", "数值"],
+                [
+                    ["有市场基准天数", st.get("alpha_days", 0)],
+                    ["alpha 盈利日 / 占比",
+                     f"{st.get('alpha_win_days', 0)} / "
+                     f"{(st.get('alpha_win_rate') or 0) * 100:.1f}%"],
+                    ["实际 alpha 合计 (元)", _fmt2(st.get("alpha_total_actual"), True)],
+                    ["实际 alpha 度电 (元/MWh)", _fmt2(st.get("alpha_per_mwh_actual"), True)],
+                    ["模型 alpha 合计 (元)", _fmt2(st.get("alpha_total_model"), True)],
+                    ["模型 alpha 度电 (元/MWh)", _fmt2(st.get("alpha_per_mwh_model"), True)],
+                    ["alpha Sharpe（年化）", _fmt2(st.get("alpha_sharpe_annualized"))],
+                ],
+            )
     val = summary.get("validation") or {}
     md += [
         "", "## 数据校验与限定", "",
@@ -383,6 +411,8 @@ def compare_runs(dir_a: str | Path, dir_b: str | Path, out_dir: str | Path | Non
         "edge_per_mwh", "total_edge_vs_actual_da", "edge_vs_actual_per_mwh",
         "actual_orders", "actual_wins", "win_rate_actual", "win_rate_model",
         "sharpe_daily", "max_drawdown_actual", "win_day_rate", "profit_factor",
+        "market_alpha_total_actual", "market_alpha_per_mwh_actual",
+        "market_alpha_win_rate", "market_coverage_pct",
     ]
     overall = []
     for k in keys:

@@ -52,6 +52,7 @@ API tokens, or pretrained model weights.
   self-contained single-day 24-slot price + buy/sell marker HTML report.
 - **A/B comparison** — `ebbt compare --a runA --b runB` reports overall, per-rule,
   and per-month deltas plus daily-stability summary metrics.
+- **Relative market alpha (optional)** — if target-day market `market_price24` / `market_volume24` are supplied, daily market baseline unit edge and relative alpha (denominator strategy volume) are written to `daily.csv` / `report.md` / `summary.json`.
 - **Optional C++17 native kernel** — accelerates the built-in V1 event loop;
   builds automatically on first use, or via `ebbt build-native`.
 - **Optional remote common-data mode** — read-only API token access to shared

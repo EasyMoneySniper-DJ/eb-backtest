@@ -107,8 +107,91 @@ def session_rows(usable_avail: list[dict[str, Any]],
 
 
 
+def _nums24(value: Any) -> list[float | None]:
+    if not isinstance(value, list):
+        return [None] * 24
+    out: list[float | None] = []
+    for i in range(24):
+        out.append(_num(value[i]) if i < len(value) else None)
+    return out
+
+
+def build_market_baseline(sessions: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """按标的日聚合市场基准曲线（market_price24 / market_volume24 为标准可选字段）。
+
+    标准口径：`market_volume24` / `market_price24` 为该标的日全部场次合并后的
+    全市场每时段总成交量（MWh）与成交量加权均价（元/MWh）；同一标的日多个
+    T1/T2 场次共享同一份曲线，不重复累加。
+
+    返回 {target_date: {market_qty_mwh, market_vwap, market_unit_edge_actual,
+                        market_unit_edge_model, market_coverage_pct_actual,
+                        market_coverage_pct_model, ...}}。
+    `market_unit_edge = Σ_h Q_mkt_h × (DA_h − P_mkt_h) ÷ Σ_h Q_mkt_h`（采购口径，
+    DA 高于能量块均价为正）；`market_price24` / `market_volume24` 缺失时为 None。
+    """
+    by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for sess in sessions:
+        tgt = str(sess.get("target_date") or "")
+        if tgt:
+            by_day[tgt].append(sess)
+    out: dict[str, dict[str, Any]] = {}
+    for day, recs in by_day.items():
+        chosen = None
+        for r in recs:
+            mp = _nums24(r.get("market_price24"))
+            mq = _nums24(r.get("market_volume24"))
+            if any(v is not None for v in mp) or any(v is not None for v in mq):
+                chosen = (mp, mq)
+                break
+        if chosen is None:
+            continue
+        mp, mq = chosen
+        da_actual = [None] * 24
+        da_model = [None] * 24
+        for r in recs:
+            for h in range(24):
+                if da_actual[h] is None:
+                    v = _nums24(r.get("actual_da24"))[h]
+                    if v is not None:
+                        da_actual[h] = v
+                if da_model[h] is None:
+                    v = _nums24(r.get("da_pred24"))[h]
+                    if v is not None:
+                        da_model[h] = v
+        total_q = 0.0
+        vwap_num = vwap_den = 0.0
+        act_num = act_den = 0.0
+        mod_num = mod_den = 0.0
+        for h in range(24):
+            q = mq[h]
+            p = mp[h]
+            if q is None or p is None or q <= 0:
+                continue
+            total_q += q
+            vwap_num += q * p
+            vwap_den += q
+            if da_actual[h] is not None:
+                act_num += q * (da_actual[h] - p)
+                act_den += q
+            if da_model[h] is not None:
+                mod_num += q * (da_model[h] - p)
+                mod_den += q
+        out[day] = {
+            "market_qty_mwh": round(total_q, 3) if total_q > 1e-9 else None,
+            "market_vwap": round(vwap_num / vwap_den, 4) if vwap_den > 1e-9 else None,
+            "market_unit_edge_actual": round(act_num / act_den, 4) if act_den > 1e-9 else None,
+            "market_unit_edge_model": round(mod_num / mod_den, 4) if mod_den > 1e-9 else None,
+            "market_coverage_pct_actual": round(act_den / total_q * 100.0, 2)
+            if total_q > 1e-9 else None,
+            "market_coverage_pct_model": round(mod_den / total_q * 100.0, 2)
+            if total_q > 1e-9 else None,
+        }
+    return out
+
+
 def build_daily(sessions: list[dict[str, Any]],
-                trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                trades: list[dict[str, Any]],
+                markets: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """按标的日聚合日度盈亏与累计权益曲线（同一标的日 T1/T2 合并为一天）。
 
     - 日盈亏（actual_edge）= 当日 edge_vs_actual_da 之和；仅含实际日前价；
@@ -129,6 +212,8 @@ def build_daily(sessions: list[dict[str, Any]],
     out: list[dict[str, Any]] = []
     cum_actual = 0.0
     cum_da = 0.0
+    cum_alpha_actual = 0.0
+    cum_alpha_model = 0.0
     peak_actual = 0.0
     for day in days:
         trs = trades_by_day.get(day, [])
@@ -148,6 +233,22 @@ def build_daily(sessions: list[dict[str, Any]],
             peak_actual = cum_actual
         drawdown = round(max(0.0, peak_actual - cum_actual), 2) if peak_actual > 0 else 0.0
         drawdown_pct = round(drawdown / peak_actual, 4) if peak_actual > 0 else None
+        mi = (markets or {}).get(day) or {}
+        q = float(m["turnover_mwh"] or 0.0)
+        strat_unit_actual = (day_actual / q) if (day_actual is not None and q > 1e-9) else None
+        strat_unit_model = (day_da / q) if q > 1e-9 else None
+        mkt_unit_actual = mi.get("market_unit_edge_actual")
+        mkt_unit_model = mi.get("market_unit_edge_model")
+        baseline_actual = (mkt_unit_actual * q) if (mkt_unit_actual is not None and q > 1e-9) else None
+        baseline_model = (mkt_unit_model * q) if (mkt_unit_model is not None and q > 1e-9) else None
+        alpha_actual = round(day_actual - baseline_actual, 2) if (day_actual is not None and baseline_actual is not None) else None
+        alpha_model = round(day_da - baseline_model, 2) if baseline_model is not None else None
+        alpha_unit_actual = round(alpha_actual / q, 4) if (alpha_actual is not None and q > 1e-9) else None
+        alpha_unit_model = round(alpha_model / q, 4) if (alpha_model is not None and q > 1e-9) else None
+        if alpha_actual is not None:
+            cum_alpha_actual = round(cum_alpha_actual + alpha_actual, 2)
+        if alpha_model is not None:
+            cum_alpha_model = round(cum_alpha_model + alpha_model, 2)
         out.append({
             "target_date": day,
             "month": day[:7],
@@ -167,6 +268,23 @@ def build_daily(sessions: list[dict[str, Any]],
             "peak_edge_vs_actual": round(peak_actual, 2),
             "drawdown_actual": drawdown,
             "drawdown_pct": drawdown_pct,
+            # ---- 市场基准与相对 alpha（每标的日；分母 Q_strat）----
+            "strategy_unit_edge_actual": round(strat_unit_actual, 4) if strat_unit_actual is not None else None,
+            "strategy_unit_edge_model": round(strat_unit_model, 4) if strat_unit_model is not None else None,
+            "market_qty_mwh": mi.get("market_qty_mwh"),
+            "market_vwap": mi.get("market_vwap"),
+            "market_unit_edge_actual": mkt_unit_actual,
+            "market_unit_edge_model": mkt_unit_model,
+            "market_coverage_pct_actual": mi.get("market_coverage_pct_actual"),
+            "market_coverage_pct_model": mi.get("market_coverage_pct_model"),
+            "market_baseline_actual": round(baseline_actual, 2) if baseline_actual is not None else None,
+            "market_baseline_model": round(baseline_model, 2) if baseline_model is not None else None,
+            "alpha_actual": alpha_actual,
+            "alpha_model": alpha_model,
+            "alpha_unit_actual": alpha_unit_actual,
+            "alpha_unit_model": alpha_unit_model,
+            "cumulative_alpha_actual": cum_alpha_actual if alpha_actual is not None else None,
+            "cumulative_alpha_model": cum_alpha_model if alpha_model is not None else None,
         })
     return out
 
@@ -206,6 +324,15 @@ def daily_stability(daily: list[dict[str, Any]]) -> dict[str, Any]:
         "calmar": None,
         "risk_free_rate": 0.0,
         "periods_per_year": 252,
+        "alpha_days": 0,
+        "alpha_win_days": 0,
+        "alpha_win_rate": None,
+        "alpha_total_actual": None,
+        "alpha_total_model": None,
+        "alpha_avg_daily_actual": None,
+        "alpha_per_mwh_actual": None,
+        "alpha_per_mwh_model": None,
+        "alpha_sharpe_annualized": None,
     }
     if n == 0:
         return base
@@ -258,6 +385,19 @@ def daily_stability(daily: list[dict[str, Any]]) -> dict[str, Any]:
             dd_end = r["target_date"]
     ann_edge = mean * 252.0
     calmar = (ann_edge / max_dd) if max_dd > 1e-12 else None
+    a_rows = [r for r in daily if r.get("alpha_actual") is not None]
+    a_vals = [float(r["alpha_actual"]) for r in a_rows]
+    a_n = len(a_vals)
+    a_win = sum(1 for v in a_vals if v > 0)
+    a_turn = sum(float(r.get("turnover_mwh") or 0.0) for r in a_rows)
+    a_sha = None
+    if a_n > 1:
+        am = sum(a_vals) / a_n
+        av = sum((v - am) ** 2 for v in a_vals) / (a_n - 1)
+        if av > 1e-12:
+            a_sha = am / math.sqrt(av) * math.sqrt(252.0)
+    a_model_vals = [float(r["alpha_model"]) for r in daily if r.get("alpha_model") is not None]
+    a_model_turn = sum(float(r.get("turnover_mwh") or 0.0) for r in daily if r.get("alpha_model") is not None)
     base.update({
         "win_days": win_days,
         "loss_days": loss_days,
@@ -279,10 +419,20 @@ def daily_stability(daily: list[dict[str, Any]]) -> dict[str, Any]:
         "longest_win_streak": max_win,
         "annualized_edge_252": round(ann_edge, 2),
         "calmar": round(calmar, 4) if calmar is not None else None,
+        "alpha_days": a_n,
+        "alpha_win_days": a_win,
+        "alpha_win_rate": round(a_win / a_n, 4) if a_n else None,
+        "alpha_total_actual": round(sum(a_vals), 2) if a_n else None,
+        "alpha_total_model": round(sum(a_model_vals), 2) if a_model_vals else None,
+        "alpha_avg_daily_actual": round(sum(a_vals) / a_n, 2) if a_n else None,
+        "alpha_per_mwh_actual": round(sum(a_vals) / a_turn, 4) if a_turn > 1e-9 else None,
+        "alpha_per_mwh_model": round(sum(a_model_vals) / a_model_turn, 4) if a_model_turn > 1e-9 else None,
+        "alpha_sharpe_annualized": round(a_sha, 4) if a_sha is not None else None,
     })
     return base
 
-def aggregate(trades: list[dict[str, Any]], sessions: list[dict[str, Any]]) -> dict[str, Any]:
+def aggregate(trades: list[dict[str, Any]], sessions: list[dict[str, Any]],
+              markets: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     overall = _order_metrics(trades)
     # 实际对账场次：可用场次中有实际日前价（无论是否有成交）
     overall["actual_sessions"] = sum(1 for s in sessions if s.get("has_actual_da"))
@@ -366,8 +516,15 @@ def aggregate(trades: list[dict[str, Any]], sessions: list[dict[str, Any]]) -> d
                 "degree_return_actual": m["edge_vs_actual_per_mwh"],
             })
 
-    daily = build_daily(sessions, trades)
+    daily = build_daily(sessions, trades, markets)
     stability = daily_stability(daily)
+    baseline_actual_total = sum(float(r.get("market_baseline_actual"))
+                                for r in daily if r.get("market_baseline_actual") is not None)
+    baseline_model_total = sum(float(r.get("market_baseline_model"))
+                               for r in daily if r.get("market_baseline_model") is not None)
+    cov_days = [r for r in daily if r.get("market_coverage_pct_actual") is not None]
+    per_mwh_cov = (sum(float(r.get("market_coverage_pct_actual") or 0.0) for r in cov_days) / len(cov_days)
+                   if cov_days else None)
     summary = {
         **overall,
         "rule_summary": rule_summary,
@@ -381,5 +538,17 @@ def aggregate(trades: list[dict[str, Any]], sessions: list[dict[str, Any]]) -> d
         "max_drawdown_actual": stability.get("max_drawdown"),
         "win_day_rate": stability.get("win_day_rate"),
         "profit_factor": stability.get("profit_factor"),
+        # ---- 相对市场 alpha（标的日聚合；Q_strat 分母）----
+        "market_alpha_days": stability.get("alpha_days"),
+        "market_alpha_win_days": stability.get("alpha_win_days"),
+        "market_alpha_win_rate": stability.get("alpha_win_rate"),
+        "market_alpha_total_actual": stability.get("alpha_total_actual"),
+        "market_alpha_total_model": stability.get("alpha_total_model"),
+        "market_alpha_per_mwh_actual": stability.get("alpha_per_mwh_actual"),
+        "market_alpha_per_mwh_model": stability.get("alpha_per_mwh_model"),
+        "market_alpha_sharpe_annualized": stability.get("alpha_sharpe_annualized"),
+        "market_baseline_total_actual": round(baseline_actual_total, 2) if cov_days else None,
+        "market_baseline_total_model": round(baseline_model_total, 2) if cov_days else None,
+        "market_coverage_pct": round(per_mwh_cov, 2) if per_mwh_cov is not None else None,
     }
     return summary

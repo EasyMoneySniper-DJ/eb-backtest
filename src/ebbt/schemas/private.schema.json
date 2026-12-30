@@ -20,6 +20,8 @@
       "additionalProperties": true
     },
     "prior_r1_used": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0}},
+    "market_price24": {"$ref": "#/$defs/nullable_num24"},
+    "market_volume24": {"$ref": "#/$defs/nullable_num24"},
     "meta": {"type": "object", "additionalProperties": true}
   },
   "$defs": {

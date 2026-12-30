@@ -155,6 +155,10 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
         tested_meta.append({
             "org_date": key.org_date, "target_date": key.target_date, "lag": key.lag,
             "has_actual_da": val.has_actual_da, "warnings": list(bundle.warnings),
+            "market_price24": list(bundle.market_price24),
+            "market_volume24": list(bundle.market_volume24),
+            "actual_da24": list(bundle.actual_da24),
+            "da_pred24": list(bundle.da_pred24),
         })
         row_by_key[(key.org_date, key.target_date)]["tested"] = True
         for w in bundle.warnings:
@@ -164,7 +168,8 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
 
     sessions = metrics_mod.session_rows(tested_meta, trades_by_key)
     all_trades = [t for k in sorted(trades_by_key) for t in trades_by_key[k]]
-    agg = metrics_mod.aggregate(all_trades, sessions)
+    markets = metrics_mod.build_market_baseline(tested_meta)
+    agg = metrics_mod.aggregate(all_trades, sessions, markets)
     skip_counts = dict(Counter(r["reason"] for r in skipped))
     validation = {
         "universe_total": len(keys), "usable": len(usable), "tested": len(sessions),
@@ -202,6 +207,17 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
         "max_drawdown_actual": agg.get("max_drawdown_actual"),
         "win_day_rate": agg.get("win_day_rate"),
         "profit_factor": agg.get("profit_factor"),
+        "market_alpha_days": agg.get("market_alpha_days"),
+        "market_alpha_win_days": agg.get("market_alpha_win_days"),
+        "market_alpha_win_rate": agg.get("market_alpha_win_rate"),
+        "market_alpha_total_actual": agg.get("market_alpha_total_actual"),
+        "market_alpha_total_model": agg.get("market_alpha_total_model"),
+        "market_alpha_per_mwh_actual": agg.get("market_alpha_per_mwh_actual"),
+        "market_alpha_per_mwh_model": agg.get("market_alpha_per_mwh_model"),
+        "market_alpha_sharpe_annualized": agg.get("market_alpha_sharpe_annualized"),
+        "market_baseline_total_actual": agg.get("market_baseline_total_actual"),
+        "market_baseline_total_model": agg.get("market_baseline_total_model"),
+        "market_coverage_pct": agg.get("market_coverage_pct"),
         "daily": agg.get("daily"),
         "stability": agg.get("stability"),
         "overall": agg, "rule_summary": agg["rule_summary"], "monthly": agg["monthly"],

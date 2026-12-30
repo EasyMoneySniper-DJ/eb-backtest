@@ -186,3 +186,53 @@ def test_chart_html_from_provider(tmp_path):
     assert main(["chart", "--dir", str(out), "--target-date", "2026-12-24",
                  "--data-dir", str(data), "--out", str(p2)]) == 0
     assert p2.is_file()
+
+
+def test_market_baseline_and_daily_alpha(tmp_path):
+    """标的日市场基准：市场单位收益 + 策略单位收益 + alpha（分母 Q_strat）。"""
+    data = tmp_path / "data"
+    make_synthetic_dataset(data, count=1)
+    p = next((data / "sessions").glob("*.json"))
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    doc["market_price24"] = [390.0] * 24
+    doc["market_volume24"] = [1000.0] * 24
+    doc["actual_da24"] = [410.0] * 24
+    doc["da_pred24"] = [400.0] * 24
+    p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    from ebbt import LocalJSONProvider, RunConfig, run_backtest
+    prov = LocalJSONProvider(data)
+    key = prov.list_sessions()[0]
+    bundle = prov.load_session(key)
+    assert bundle.market_price24[0] == 390.0
+    assert bundle.market_volume24[0] == 1000.0
+    out = tmp_path / "run"
+    summary = run_backtest(RunConfig(data_dir=data, strategy="v1", out_dir=out), verbose=False)
+    day = summary["daily"][0]
+    q = day["turnover_mwh"]
+    assert day["market_vwap"] == 390.0
+    assert day["market_unit_edge_actual"] == pytest.approx(20.0)
+    assert day["market_unit_edge_model"] == pytest.approx(10.0)
+    assert day["market_coverage_pct_actual"] == pytest.approx(100.0)
+    exp_alpha_a = round(day["edge_vs_actual"] - 20.0 * q, 2)
+    exp_alpha_m = round(day["edge_vs_da"] - 10.0 * q, 2)
+    assert day["alpha_actual"] == pytest.approx(exp_alpha_a, abs=0.02)
+    assert day["alpha_model"] == pytest.approx(exp_alpha_m, abs=0.02)
+    assert summary["market_alpha_total_actual"] == pytest.approx(exp_alpha_a, abs=0.02)
+    assert summary["market_alpha_total_model"] == pytest.approx(exp_alpha_m, abs=0.02)
+    assert summary["market_alpha_per_mwh_actual"] == pytest.approx(exp_alpha_a / q, abs=0.002)
+    assert summary["market_alpha_win_rate"] in (0.0, 1.0)
+    md = (out / "report.md").read_text(encoding="utf-8")
+    assert "相对市场 alpha" in md
+    csv_txt = (out / "daily.csv").read_text(encoding="utf-8-sig")
+    assert "alpha_actual" in csv_txt and "market_unit_edge_actual" in csv_txt
+
+
+def test_market_baseline_absent_is_graceful(tmp_path):
+    data = tmp_path / "data"
+    make_synthetic_dataset(data, count=1)
+    out = tmp_path / "run"
+    summary = run_backtest(RunConfig(data_dir=data, out_dir=out), verbose=False)
+    day = summary["daily"][0]
+    assert day["alpha_actual"] is None and day["alpha_model"] is None
+    assert summary["market_alpha_days"] == 0
+    assert summary["market_coverage_pct"] is None
