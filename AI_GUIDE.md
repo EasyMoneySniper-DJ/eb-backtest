@@ -358,20 +358,23 @@ AI 生成自定义策略时必须做到：
 - `market_volume24`：该标的日全市场 24 小时总成交量（MWh，`null` 表示缺失）；
 - 两者可放 session JSON，也可放远端模式的私有 JSON；缺失时 alpha 字段为 null，不影响回测。
 
-计算口径（标的日聚合，分母为策略当日成交量 `Q_strat`）：
+计算口径（标的日聚合，**只保留一个 alpha，单位元/MWh**）：
 
 ```text
-e_mkt(D) = Σ_h Q_mkt(D,h) × (DA(D,h) − P_mkt(D,h)) / Σ_h Q_mkt(D,h)   # 元/MWh
-e_strat(D) = 策略当日 edge / Q_strat(D)                              # 元/MWh
-alpha_unit(D) = e_strat(D) − e_mkt(D)                                # 元/MWh
-alpha(D) = 策略当日 edge − e_mkt(D) × Q_strat(D)                     # 元
+市场基准度电收益 e_mkt(D)
+  = Σ_h Q_mkt(D,h) × (DA(D,h) − P_mkt(D,h)) ÷ Σ_h Q_mkt(D,h)   # 元/MWh
+策略度电收益 e_strat(D)
+  = 策略当日收益 ÷ Q_strat(D)                                   # 元/MWh
+alpha(D) = e_strat(D) − e_mkt(D)                               # 元/MWh
 ```
 
-- `DA` 用 `actual_da24` 得实际 alpha，用 `da_pred24` 得模型 alpha；
+- 分母：市场侧用市场当日总成交量 `Σ_h Q_mkt(D,h)`，策略侧用策略当日成交量 `Q_strat(D)`；
+- `DA` 使用 `actual_da24`（实际日前价），不再输出模型 alpha / 金额 alpha 等重复版本；
 - 默认 `DA − P_mkt` 为市场采购口径（能量块比日前便宜为正）；若需反号请明确说明；
-- 输出字段：`market_unit_edge_actual/model`、`market_vwap`、`market_qty_mwh`、
-  `alpha_actual/model`、`alpha_unit_actual/model`、`cumulative_alpha_*`、
-  `market_alpha_*`、`market_coverage_pct`；见 `report.md` 与 `daily.csv`。
+- 输出字段：`daily.csv` 含 `strategy_unit_edge`、`market_unit_edge`、`market_vwap`、
+  `market_qty_mwh`、`market_coverage_pct`、`alpha`（当天元/MWh）；
+  `summary.json` 含 `alpha`（Q 加权，元/MWh）、`alpha_avg_daily`、`alpha_days`、
+  `alpha_win_days`、`alpha_win_rate`、`alpha_sharpe_annualized`、`market_coverage_pct`。
 - 市场字段缺失的日期不会伪造默认 0；会通过覆盖率和空值体现。
 
 ## 7. 标准输出与产物（AI 读取位置）

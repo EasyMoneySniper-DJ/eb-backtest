@@ -210,21 +210,18 @@ def test_market_baseline_and_daily_alpha(tmp_path):
     day = summary["daily"][0]
     q = day["turnover_mwh"]
     assert day["market_vwap"] == 390.0
-    assert day["market_unit_edge_actual"] == pytest.approx(20.0)
-    assert day["market_unit_edge_model"] == pytest.approx(10.0)
-    assert day["market_coverage_pct_actual"] == pytest.approx(100.0)
-    exp_alpha_a = round(day["edge_vs_actual"] - 20.0 * q, 2)
-    exp_alpha_m = round(day["edge_vs_da"] - 10.0 * q, 2)
-    assert day["alpha_actual"] == pytest.approx(exp_alpha_a, abs=0.02)
-    assert day["alpha_model"] == pytest.approx(exp_alpha_m, abs=0.02)
-    assert summary["market_alpha_total_actual"] == pytest.approx(exp_alpha_a, abs=0.02)
-    assert summary["market_alpha_total_model"] == pytest.approx(exp_alpha_m, abs=0.02)
-    assert summary["market_alpha_per_mwh_actual"] == pytest.approx(exp_alpha_a / q, abs=0.002)
-    assert summary["market_alpha_win_rate"] in (0.0, 1.0)
+    assert day["market_unit_edge"] == pytest.approx(20.0)
+    assert day["market_coverage_pct"] == pytest.approx(100.0)
+    assert day["strategy_unit_edge"] == pytest.approx(day["edge_vs_actual"] / q, abs=0.001)
+    exp_alpha = day["strategy_unit_edge"] - day["market_unit_edge"]
+    assert day["alpha"] == pytest.approx(exp_alpha, abs=0.001)
+    assert summary["alpha"] == pytest.approx(day["alpha"], abs=0.001)
+    assert summary["alpha_win_rate"] in (0.0, 1.0)
+    assert summary["alpha_days"] == 1
     md = (out / "report.md").read_text(encoding="utf-8")
     assert "相对市场 alpha" in md
     csv_txt = (out / "daily.csv").read_text(encoding="utf-8-sig")
-    assert "alpha_actual" in csv_txt and "market_unit_edge_actual" in csv_txt
+    assert "alpha" in csv_txt and "market_unit_edge" in csv_txt
 
 
 def test_market_baseline_absent_is_graceful(tmp_path):
@@ -233,6 +230,6 @@ def test_market_baseline_absent_is_graceful(tmp_path):
     out = tmp_path / "run"
     summary = run_backtest(RunConfig(data_dir=data, out_dir=out), verbose=False)
     day = summary["daily"][0]
-    assert day["alpha_actual"] is None and day["alpha_model"] is None
-    assert summary["market_alpha_days"] == 0
+    assert day["alpha"] is None and day["market_unit_edge"] is None
+    assert summary["alpha_days"] == 0
     assert summary["market_coverage_pct"] is None

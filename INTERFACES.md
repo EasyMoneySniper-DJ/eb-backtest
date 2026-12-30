@@ -185,11 +185,10 @@ class MyEvent(EventStrategy):
   `win_rate_actual`, `win_rate_model`, `model_wins`, `buy_orders`, `sell_orders`
 - 稳定性：`daily`, `stability`, `sharpe_daily`, `max_drawdown_actual`, `win_day_rate`,
   `profit_factor`
-- 市场基准/alpha：`market_alpha_days`, `market_alpha_win_days`, `market_alpha_win_rate`,
-  `market_alpha_total_actual/model`, `market_alpha_per_mwh_actual/model`,
-  `market_alpha_sharpe_annualized`, `market_baseline_total_actual/model`,
-  `market_coverage_pct`；日度 `daily.csv` 含 `market_vwap`、`market_unit_edge_*`、
-  `alpha_actual/model`、`alpha_unit_*`、`cumulative_alpha_*`
+- 市场基准/alpha（仅一个 alpha，元/MWh）：`alpha`, `alpha_avg_daily`, `alpha_days`,
+  `alpha_win_days`, `alpha_win_rate`, `alpha_sharpe_annualized`, `market_coverage_pct`；
+  日度 `daily.csv` 含 `strategy_unit_edge`, `market_unit_edge`, `market_vwap`,
+  `market_qty_mwh`, `market_coverage_pct`, `alpha`
 - 分解：`rule_summary`, `monthly`, `rules_monthly`, `directions_monthly`, `overall`, `validation`
 - `validation`：`universe_total`, `usable`, `tested`, `skipped`, `skip_reason_counts`,
   `lookahead_violations`, `window_warnings`, `warnings`, `errors`
@@ -237,8 +236,8 @@ class MyEvent(EventStrategy):
 | `rules.csv` / `monthly.csv` / `rules_monthly.csv` / `directions_monthly.csv` | 聚合明细 |
 | `daily.csv` / `equity_curve.csv` / `equity_curve.svg` | 按标的日聚合、累计权益、回撤 |
 
-> 市场基准 alpha：标的日聚合口径，`e_mkt = Σ Q_mkt_h(DA_h−P_mkt_h)/ΣQ_mkt_h`；
-> `alpha = 策略当日 edge − e_mkt × Q_strat`（单位收益 `alpha_unit = alpha / Q_strat`）。
+> 市场基准 alpha（单一单位 alpha，元/MWh）：`e_mkt = Σ Q_mkt_h(DA_h−P_mkt_h)/ΣQ_mkt_h`
+> （市场当日度电收益），`e_strat = 策略当日 edge / Q_strat`，`alpha = e_strat − e_mkt`。
 > `market_price24 / market_volume24` 缺失时 alpha 为 null，不伪造数据。详见 `AI_GUIDE.md` 第 6 节。
 
 ## 6. 远端公共数据接口（可选）

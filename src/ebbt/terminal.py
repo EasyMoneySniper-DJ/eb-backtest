@@ -175,8 +175,8 @@ def render_report(out_dir: str | Path, *, cols: int = 78, rows_h: int = 15,
                  + (f" ({mdp * 100:.2f}%)" if isinstance(mdp, (int, float)) else "")
                  + f"  {st.get('max_drawdown_start') or '-'} ~ {st.get('max_drawdown_end') or '-'}")
     if st.get("alpha_days"):
-        lines.append(f"  市场 alpha      : 合计 {_fmt(st.get('alpha_total_actual'), True)} 元  "
-                     f"({_fmt(st.get('alpha_per_mwh_actual'), True)} 元/MWh)  "
+        lines.append(f"  市场 alpha      : {_fmt(st.get('alpha'), True)} 元/MWh (Q加权)  "
+                     f"日度均值 {_fmt(st.get('alpha_avg_daily'), True)} 元/MWh  "
                      f"盈利日 {(st.get('alpha_win_days') or 0)}/{st.get('alpha_days')} "
                      f"({(st.get('alpha_win_rate') or 0) * 100:.1f}%)")
     lines.append(f"  Profit Factor   : {_fmt(st.get('profit_factor'))}   "

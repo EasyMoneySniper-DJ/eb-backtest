@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.2.4 (2026-12-30)
+
+- Simplified market baseline/alpha to **one alpha only** (unit return, yuan/MWh, denominator
+  strategy daily traded volume `Q_strat`):
+  - market baseline daily unit return: `market_unit_edge = Σ_h Q_mkt_h(DA_h−P_mkt_h)/Σ_h Q_mkt_h`;
+  - strategy daily unit return: `strategy_unit_edge = daily strategy edge / turnover_mwh`;
+  - `alpha = strategy_unit_edge − market_unit_edge` (元/MWh); daily `alpha` stored in
+    `daily.csv`, period `alpha` = volume-weighted average in `summary.json` / `stability`.
+  - removed duplicate model-alpha, amount-alpha, cumulative-alpha and scaled baseline fields;
+    actual DA (`actual_da24`) is the single reference.
+- Reports/show/compare only expose the single alpha definition; optional market fields unchanged.
+
 ## v0.2.3 (2026-12-29)
 
 - Added market-baseline relative alpha (target-day aggregation, denominator `Q_strat`):
