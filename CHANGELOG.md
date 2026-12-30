@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.5 (2026-12-30)
+
+- Backtest multi-session prior state is now simulated, never mixed with actual/external fills:
+  - for the first session of a target day, `SessionBundle.prior24` / `prior_role_vol` / `prior_r1_used`
+    can be supplied by the provider as the starting state (defaults zero);
+  - for subsequent sessions of the same target day (e.g. T1 -> T2), the runner automatically
+    injects the previous simulated session's per-slot net position (`prior24`), previous session
+    buy/sell volumes (`prior_role_vol`) and cumulative R1 bought volume (`prior_r1_used`);
+  - all slot bookkeeping uses `time_code - 1` (0-based) for consistency.
+- Added regression test `test_multi_session_simulated_prior_carry`.
+
 ## v0.2.4 (2026-12-30)
 
 - Simplified market baseline/alpha to **one alpha only** (unit return, yuan/MWh, denominator

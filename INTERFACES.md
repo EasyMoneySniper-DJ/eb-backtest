@@ -49,9 +49,9 @@ Schema 目录：`src/ebbt/schemas/`（安装后在 `ebbt/schemas/`；可用 `pyt
 |---|---|---|---|
 | `schema_version` | string | `"1.0"` | 仅支持 `"1.0"` / `"1"`；其它值 fail-closed 跳过 |
 | `session_start` / `session_end` | `HH:MM` | 空 | 场次交易时段；为空以首笔 tick 为开盘且不设上界 |
-| `prior24` | number[24] | 0 | 前场能量块净持仓（MWh/小时） |
-| `prior_role_vol` | `{"1": number, "2": number}` | 0 | 前场买/卖成交量 |
-| `prior_r1_used` | `{slot: number}` | `{}` | 同标的日前序场次 R1 已买量（T1/T2 共享 30MWh 额度） |
+| `prior24` | number[24] | 0 | 首场可选初始前场能量块净持仓（MWh/小时）；同标的日后续场次由 runner 继承上一场模拟成交，不读取真实交易结果 |
+| `prior_role_vol` | `{"1": number, "2": number}` | 0 | 首场可选上一场买/卖成交量；后续场次由 runner 用上一场模拟成交覆盖 |
+| `prior_r1_used` | `{slot: number}` | `{}` | 同标的日前序场次 R1 已买量（T1/T2 共享 30MWh 额度；runner 自动累计模拟值） |
 | `advice24` | string[24] | `""` | `buy` / `sell` / `""` |
 | `actual_da24` | (number\|null)[24] | null | 实际日前价（实际对账指标用） |
 | `actual_load24` | (number\|null)[24] | null | 实际用电（展示/对照用） |

@@ -233,3 +233,42 @@ def test_market_baseline_absent_is_graceful(tmp_path):
     assert day["alpha"] is None and day["market_unit_edge"] is None
     assert summary["alpha_days"] == 0
     assert summary["market_coverage_pct"] is None
+
+
+_SEEN_PRIOR = []
+
+
+def test_multi_session_simulated_prior_carry(tmp_path):
+    """Same target day: T2 must inherit T1 simulated net position/role volumes (no external actual fills)."""
+    from ebbt import RunConfig, run_backtest
+    from ebbt.strategies import StrategyAdapter, register_strategy
+
+    class PriorRecorder(StrategyAdapter):
+        id = "prior_recorder_test"
+        display_name = "prior recorder"
+        version = "0.1"
+        default_params = {}
+        allowed_params = set()
+
+        def run_session(self, bundle, params):
+            _SEEN_PRIOR.append((bundle.key.org_date, bundle.key.target_date,
+                                list(bundle.prior24), dict(bundle.prior_role_vol)))
+            if bundle.key.org_date == "2026-12-21":
+                return [{
+                    "hour": 0, "time_code": "1", "action": "buy", "amount_mwh": 5.0,
+                    "rule": "T", "ts": 1.0, "exec_px": 400.0, "da_pred": 410.0,
+                    "actual_da": 410.0, "edge_vs_da": 50.0, "edge_vs_actual_da": 50.0,
+                }]
+            return []
+
+    _SEEN_PRIOR.clear()
+    register_strategy("prior_recorder_test", PriorRecorder)
+    data = tmp_path / "data"
+    make_synthetic_dataset(data, count=2)  # 12-21/12-24 and 12-22/12-24（T1/T2 同标的日）
+    run_backtest(RunConfig(data_dir=data, strategy="prior_recorder_test",
+                           out_dir=tmp_path / "run"), verbose=False)
+    rows = {(o, t): (pos, role) for o, t, pos, role in _SEEN_PRIOR}
+    assert rows[("2026-12-21", "2026-12-24")][0][0] == 0.0
+    pos_t2, role_t2 = rows[("2026-12-22", "2026-12-24")]
+    assert pos_t2[0] == pytest.approx(5.0)
+    assert role_t2 == {"1": 5.0, "2": 0.0}

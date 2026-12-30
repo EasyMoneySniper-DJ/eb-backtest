@@ -86,6 +86,17 @@ def _normalize_trade(trade: dict[str, Any], key: Any, adapter_id: str, adapter_v
     return item
 
 
+def _trade_slot0(tr: dict[str, Any]) -> int | None:
+    """0-based slot: prefer time_code(1..24)-1, then hour."""
+    try:
+        tc = tr.get("time_code")
+        if tc not in (None, ""):
+            return int(float(tc)) - 1
+        return int(tr.get("hour"))
+    except (TypeError, ValueError):
+        return None
+
+
 def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
     """运行一次回测，写出 summary.json / report.md / CSV / run_manifest.json 并返回 summary。"""
     cfg = config
@@ -121,6 +132,9 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
     ]
     trades_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
     r1_used_by_target: dict[str, dict[int, float]] = {}
+    # Same-target-day simulated session state (T1 -> T2): never read external actual fills.
+    sim_pos_by_target: dict[str, list[float]] = {}
+    sim_role_by_target: dict[str, dict[str, float]] = {}
     tested_meta: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -128,8 +142,31 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
         key = val.key
         try:
             bundle = provider.load_session(key)
+            tgt_key = key.target_date
+            # First session of a target day may use provider-supplied initial state;
+            # subsequent sessions inherit the previous simulated session's positions/volumes.
+            if tgt_key not in sim_pos_by_target:
+                _p0 = [float(x or 0.0) for x in (list(bundle.prior24 or []) + [0.0] * 24)[:24]]
+                sim_pos_by_target[tgt_key] = _p0
+                _rvol = bundle.prior_role_vol or {}
+                sim_role_by_target[tgt_key] = {
+                    "1": float(_rvol.get("1") or _rvol.get(1) or 0.0),
+                    "2": float(_rvol.get("2") or _rvol.get(2) or 0.0),
+                }
+                if tgt_key not in r1_used_by_target:
+                    _r1 = {}
+                    for _k, _v in (bundle.prior_r1_used or {}).items():
+                        try:
+                            _ki = int(_k)
+                        except (TypeError, ValueError):
+                            continue
+                        if 0 <= _ki < 24:
+                            _r1[_ki] = float(_v or 0.0)
+                    r1_used_by_target[tgt_key] = _r1
+            bundle.prior24 = list(sim_pos_by_target[tgt_key])
+            bundle.prior_role_vol = dict(sim_role_by_target[tgt_key])
             # 同一标的日 T1/T2 共享每时点 R1 固定 30MWh 额度
-            bundle.prior_r1_used = dict(r1_used_by_target.get(key.target_date, {}))
+            bundle.prior_r1_used = dict(r1_used_by_target.get(tgt_key, {}))
             trades = adapter.run_session(bundle, normalized_params) or []
         except Exception as exc:  # noqa: BLE001
             reason = f"场次加载/模拟失败: {type(exc).__name__}: {exc}"
@@ -141,16 +178,23 @@ def run_backtest(config: RunConfig, *, verbose: bool = True) -> dict[str, Any]:
         norm = [_normalize_trade(t, key, adapter.id, adapter.version) for t in trades]
         norm.sort(key=lambda t: (float(t.get("ts") or 0.0), int(t.get("hour") or 0)))
         r1_bucket = r1_used_by_target.setdefault(key.target_date, {})
+        _pos = list(sim_pos_by_target.get(key.target_date, [0.0] * 24))
+        _role = {"1": 0.0, "2": 0.0}
         for tr in norm:
-            if str(tr.get("rule") or "").upper() != "R1" or str(tr.get("action")) != "buy":
-                continue
-            try:
-                slot_i = int(tr.get("hour", tr.get("time_code")))
-            except (TypeError, ValueError):
-                continue
-            if not (0 <= slot_i < 24):
-                continue
-            r1_bucket[slot_i] = round(r1_bucket.get(slot_i, 0.0) + float(tr.get("amount_mwh") or 0.0), 3)
+            slot_i = _trade_slot0(tr)
+            if slot_i is not None and 0 <= slot_i < 24:
+                amt = float(tr.get("amount_mwh") or 0.0)
+                act = str(tr.get("action") or "").lower()
+                if act == "buy":
+                    _pos[slot_i] += amt
+                    _role["1"] += amt
+                elif act == "sell":
+                    _pos[slot_i] -= amt
+                    _role["2"] += amt
+                if str(tr.get("rule") or "").upper() == "R1" and act == "buy":
+                    r1_bucket[slot_i] = round(r1_bucket.get(slot_i, 0.0) + amt, 3)
+        sim_pos_by_target[key.target_date] = [round(x, 3) for x in _pos]
+        sim_role_by_target[key.target_date] = {k: round(v, 3) for k, v in _role.items()}
         trades_by_key[(key.org_date, key.target_date)] = norm
         tested_meta.append({
             "org_date": key.org_date, "target_date": key.target_date, "lag": key.lag,
